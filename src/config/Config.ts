@@ -33,7 +33,7 @@ const configSchema = z.object({
         .optional()
         .transform((val) => (val ? stringToArray(val) : [])),
     // Required bot token
-    BOT_TOKEN: z.string().min(1, 'Bot token is required'),
+    BOT_TOKEN: z.string().trim().min(1, 'Bot token is required'),
     COMMAND_LOGGING_CHANNEL: z.string().optional(),
 
     // Logging settings
@@ -51,11 +51,15 @@ const configSchema = z.object({
     MONGO_URI: z
         .string()
         .trim()
-        .regex(/^mongodb(?:\+srv)?:\/\//, 'MongoDB URI is required'),
+        .regex(/^mongodb(?:\+srv)?:\/\/[^/?#\s]+(?:[/?]\S*)?$/, 'MongoDB URI is required'),
 
     // OpenRouter AI settings (optional)
-    OPENROUTER_API_KEY: z.string().optional().default(''),
-    OPENROUTER_MODEL: z.string().optional().default('openai/gpt-4o-mini'),
+    OPENROUTER_API_KEY: z.string().trim().optional().default(''),
+    OPENROUTER_MODEL: z
+        .string()
+        .trim()
+        .default('')
+        .transform((model) => model || 'openai/gpt-4o-mini'),
     OPENROUTER_SYSTEM_PROMPT: z.string().optional().default(''),
     OWNER_IDS: z
         .string()
@@ -78,8 +82,7 @@ try {
     if (!config.VALHALLA_API_KEY.trim()) {
         log.warn(
             [
-                'Valhalla API key missing — Valhalla-powered word/Hangman/Scramble features are DISABLED.',
-                `- VALHALLA_API_URI: ${config.VALHALLA_API_URI}`,
+                'Valhalla API key missing. Valhalla-powered word/Hangman/Scramble features are DISABLED.',
                 '- To enable: set VALHALLA_API_KEY (request via emailing ragnarlothbrokjr@proton.me)',
             ].join('\n')
         );
@@ -96,9 +99,8 @@ try {
     if (error instanceof z.ZodError) {
         const missingVars = error.issues.map((issue) => issue.path[0]).join(', ');
 
-        throw new Error(`Missing or invalid environment variables: ${missingVars}`, {
-            cause: error,
-        });
+        // Report the field names only. Validation details can contain supplied values.
+        throw new Error(`Missing or invalid environment variables: ${missingVars}`);
     }
     throw error;
 }

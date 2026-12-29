@@ -42,3 +42,15 @@ test('AI limits and cooldowns must be positive and finite', async () => {
         expect(result.error).toContain(`Missing or invalid environment variables: ${key}`);
     }
 });
+
+test('empty MongoDB hosts and whitespace bot tokens fail without printing supplied values', async () => {
+    for (const uri of ['mongodb://', 'mongodb+srv:///database', 'mongodb://bad host/test']) {
+        const result = await loadConfig(uri);
+        expect(result.code).not.toBe(0);
+        expect(result.error).toContain('Missing or invalid environment variables: MONGO_URI');
+        expect(result.error).not.toContain('bad host');
+    }
+    const result = await loadConfig('mongodb://example.invalid/test', { BOT_TOKEN: '   ' });
+    expect(result.code).not.toBe(0);
+    expect(result.error).toContain('Missing or invalid environment variables: BOT_TOKEN');
+});

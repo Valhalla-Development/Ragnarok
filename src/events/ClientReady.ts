@@ -19,17 +19,46 @@ export class ClientReady {
      */
     @Once({ event: Events.ClientReady })
     async onReady([client]: [Client]) {
-        // Init slash commands
-        await client.initApplicationCommands();
-
         if (!client.user) {
             return;
         }
 
-        const memory = await si.mem();
-        const cpu = await si.cpu();
-        const totalMemory = Math.floor(memory.total / 1024 / 1024);
-        const realMemUsed = Math.floor((memory.used - memory.buffcache) / 1024 / 1024);
+        // Start local jobs independently of registration and platform diagnostics.
+        CronJob.from({
+            cronTime: '0 */5 * * * *',
+            onTick: async () => {
+                try {
+                    await runBirthdayAnnouncements(client);
+                } catch (error) {
+                    log.error('Birthday cron job failed', error);
+                }
+            },
+            runOnInit: true,
+            start: true,
+            waitForCompletion: true,
+        });
+        updateStatus(client);
+
+        // Guild-specific commands are registered by their owning workers.
+        // Global commands only need one writer across the cluster.
+        if (
+            client.botGuilds.length ||
+            client.ws.shards.has(0) ||
+            !('cluster' in client && client.cluster)
+        ) {
+            try {
+                await client.initApplicationCommands();
+            } catch (error) {
+                log.error('Application command registration failed', error);
+            }
+        }
+
+        const [memory, cpu] = await Promise.all([
+            si.mem().catch(() => null),
+            si.cpu().catch(() => null),
+        ]);
+        const totalMemory = memory ? Math.floor(memory.total / 1024 / 1024) : 0;
+        const realMemUsed = memory ? Math.floor((memory.used - memory.buffcache) / 1024 / 1024) : 0;
         const inviteUrl = client.generateInvite({
             permissions: [
                 PermissionsBitField.Flags.ManageChannels,
@@ -68,13 +97,15 @@ export class ClientReady {
             channels: client.channels.cache.size,
             cluster: clustered,
             commands: client.application?.commands.cache.size ?? 0,
-            cpu: `${cpu.vendor} ${cpu.brand}`,
+            cpu: cpu ? `${cpu.vendor} ${cpu.brand}` : 'Unavailable',
             discord: `v${version}`,
             events: client.eventNames().length,
             guilds: client.guilds.cache.size,
             heap: `${heapMb.toLocaleString('en')} MB`,
             invite: inviteUrl,
-            memory: `${realMemUsed.toLocaleString('en')} / ${totalMemory.toLocaleString('en')} MB${memPctLabel}`,
+            memory: memory
+                ? `${realMemUsed.toLocaleString('en')} / ${totalMemory.toLocaleString('en')} MB${memPctLabel}`
+                : 'Unavailable',
             name: client.user.username,
             pid: String(process.pid),
             runtime: process.versions.bun
@@ -84,19 +115,5 @@ export class ClientReady {
             users: client.guilds.cache.reduce((acc, guild) => acc + guild.memberCount, 0),
             version: `v${botVersion}`,
         });
-
-        // Set activity
-        updateStatus(client);
-
-        // Revisit failed sends and catch birthdays missed while the bot was offline.
-        const birthdayCron = new CronJob('0 */5 * * * *', async () => {
-            try {
-                await runBirthdayAnnouncements(client);
-            } catch (error) {
-                log.error('Birthday cron job failed', error);
-            }
-        });
-
-        birthdayCron.start();
     }
 }

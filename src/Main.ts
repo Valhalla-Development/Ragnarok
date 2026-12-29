@@ -27,12 +27,8 @@ interface RagnarokClient extends Client {
  * - shardCount: Uses getInfo().TOTAL_SHARDS to know the total number of shards
  * - Each instance of the bot (cluster) will handle a subset of the total shards
  */
-let clusterInfo: ReturnType<typeof getInfo> | undefined;
-try {
-    clusterInfo = getInfo();
-} catch {
-    clusterInfo = undefined;
-}
+// A malformed worker must not fall back to starting an unsharded second bot.
+const clusterInfo = process.env.CLUSTER_MANAGER_MODE ? getInfo() : undefined;
 
 const clientConfig = {
     botGuilds: config.GUILDS,
@@ -48,7 +44,6 @@ const clientConfig = {
         // TEMP: Presence intent disabled until re-verified in Discord portal.
         // IntentsBitField.Flags.GuildPresences,
         IntentsBitField.Flags.GuildMessageReactions,
-        IntentsBitField.Flags.GuildMessageTyping,
         IntentsBitField.Flags.DirectMessages,
         IntentsBitField.Flags.DirectMessageReactions,
         IntentsBitField.Flags.GuildInvites,
@@ -105,39 +100,18 @@ client.on('error', async (error: unknown) => {
  * @throws An Error if any required environment variables are missing or invalid.
  */
 async function run() {
-    /**
-     * Delays the execution of the function for a specified time in milliseconds.
-     * @param ms - The time in milliseconds to delay the execution of the function.
-     * @returns A promise that resolves after the specified time has passed.
-     */
-    const sleep = (ms: number): Promise<void> =>
-        new Promise<void>((resolve) => {
-            setTimeout(resolve, ms);
-        });
-    const time = 200;
-
-    /**
-     * Loads the Mongo events, imports the commands and events, and logs in the client.
-     * @returns A Promise that resolves with void when everything is loaded sequentially.
-     */
-    const loadSequentially = async () => {
-        try {
-            await loadMongoEvents();
-            await sleep(time);
-            await importx(`${dirname(import.meta.url)}/{events,commands,context}/**/*.{ts,js}`);
-            await sleep(time);
-            if (clusterInfo) {
-                client.cluster = new ClusterClient(client);
-                await sleep(time);
-            }
-            await client.login(config.BOT_TOKEN);
-        } catch (error) {
-            log.error('Failed to start the bot', error);
-            client.destroy();
-            process.exit(1);
+    try {
+        await loadMongoEvents();
+        await importx(`${dirname(import.meta.url)}/{events,commands,context}/**/*.{ts,js}`);
+        if (clusterInfo) {
+            client.cluster = new ClusterClient(client);
         }
-    };
-    await loadSequentially();
+        await client.login(config.BOT_TOKEN);
+    } catch (error) {
+        log.error('Failed to start the bot', error);
+        await client.destroy().catch(() => log.warn('Discord cleanup failed during startup'));
+        process.exit(1);
+    }
 }
 
 await run();
