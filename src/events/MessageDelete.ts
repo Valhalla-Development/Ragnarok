@@ -1,7 +1,8 @@
-import { AuditLogEvent, ChannelType, Events, MessageFlags, PermissionsBitField } from 'discord.js';
+import { ChannelType, Events, MessageFlags, PermissionsBitField } from 'discord.js';
 import type { ArgsOf } from 'discordx';
 import { Discord, On } from 'discordx';
 import Logging from '../mongo/Logging.js';
+import { clearDeletedHoneypotWarning } from '../utils/Honeypot.js';
 import { RagnarokContainer } from '../utils/Util.js';
 
 @Discord()
@@ -12,12 +13,19 @@ export class MessageDelete {
      */
     @On({ event: Events.MessageDelete })
     async onMessageDelete([message]: ArgsOf<'messageDelete'>) {
-        if (!message.guild || message.author?.bot) {
+        if (!message.guild) {
+            return;
+        }
+        if (!message.author || message.author.id === message.client.user.id) {
+            await clearDeletedHoneypotWarning(message.guild.id, message.channelId, [message.id]);
+            return;
+        }
+        if (message.author.bot) {
             return;
         }
 
         // If logging is enabled, send an embed to the set channel
-        const logging = await Logging.findOne({ GuildId: message.guild!.id });
+        const logging = await Logging.findOne({ GuildId: message.guild.id });
         if (logging?.ChannelId) {
             const channelId = logging.ChannelId;
             // Fetch the logging channel
@@ -33,25 +41,6 @@ export class MessageDelete {
                     .permissionsFor(chn.guild.members.me!)
                     .has(PermissionsBitField.Flags.SendMessages)
             ) {
-                const fetchedLogs = await message.guild.fetchAuditLogs({
-                    limit: 1,
-                    type: AuditLogEvent.MessageDelete,
-                });
-                const deletionLog = fetchedLogs.entries.first();
-
-                if (!deletionLog) {
-                    const noLogContainer = RagnarokContainer(
-                        'Message Deleted',
-                        `**No Data:** A message sent by ${message.author} was deleted but no content was found.`
-                    );
-                    chn.send({
-                        allowedMentions: { parse: [] },
-                        components: [noLogContainer],
-                        flags: MessageFlags.IsComponentsV2,
-                    });
-                    return;
-                }
-
                 const attachments = message.attachments.size
                     ? message.attachments.map((attachment) => attachment.proxyURL)
                     : null;
@@ -67,8 +56,8 @@ export class MessageDelete {
                 ]
                     .filter(Boolean)
                     .join('\n');
-                const container = RagnarokContainer('Message Deleted', body);
-                chn.send({
+                const container = RagnarokContainer('Message Deleted', body.slice(0, 3900));
+                await chn.send({
                     allowedMentions: { parse: [] },
                     components: [container],
                     flags: MessageFlags.IsComponentsV2,

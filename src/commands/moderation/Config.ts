@@ -10,6 +10,7 @@ import {
     type CommandInteraction,
     ContainerBuilder,
     type Guild,
+    type MessageComponentInteraction,
     MessageFlags,
     PermissionsBitField,
     RoleSelectMenuBuilder,
@@ -18,7 +19,15 @@ import {
     StringSelectMenuBuilder,
     TextDisplayBuilder,
 } from 'discord.js';
-import { ButtonComponent, Discord, SelectMenuComponent, Slash } from 'discordx';
+import {
+    ButtonComponent,
+    Discord,
+    Guard,
+    type GuardFunction,
+    SelectMenuComponent,
+    Slash,
+} from 'discordx';
+import { UserHasPerm } from '../../guards/UserHasPerm.js';
 import AdsProtection from '../../mongo/AdsProtection.js';
 import AutoRole from '../../mongo/AutoRole.js';
 import BirthdayConfig from '../../mongo/BirthdayConfig.js';
@@ -45,6 +54,7 @@ import {
     buildHoneypotWarningContainer,
     editHoneypotWarningMessage,
     resolveHoneypotMode,
+    retireHoneypotWarning,
 } from '../../utils/Honeypot.js';
 
 type ConfigModule =
@@ -101,11 +111,41 @@ const AI_CHANNEL_CLEAR_ID = 'cfg:ai:channels:clear';
 const AI_PERSONA_SELECT_ID = 'cfg:ai:persona';
 const AI_DELETE_ALL_HISTORY_BUTTON_ID = 'cfg:ai:delete-all-history';
 
-const AI_SECTION_NOTICE_TTL_MS = 4000;
+// Configuration menus can outlive the user's permissions. Validate each click
+// before deferring the update and performing database or Discord requests.
+const configControl: GuardFunction<CommandInteraction | MessageComponentInteraction> = async (
+    interaction,
+    _client,
+    next
+) => {
+    if (interaction.isMessageComponent()) {
+        const { message } = interaction;
+        const ownerId = message.interactionMetadata?.user.id ?? message.interaction?.user.id;
+        if (interaction.user.id !== ownerId) {
+            await interaction.reply({
+                content: 'Run `/config` to open your own settings panel.',
+                flags: MessageFlags.Ephemeral,
+            });
+            return;
+        }
+        if (
+            ([HONEYPOT_CHANNEL_SELECT_ID, HONEYPOT_MODE_SELECT_ID].includes(interaction.customId) ||
+                interaction.customId.startsWith('cfg:honeypot:arm:')) &&
+            !interaction.memberPermissions?.has(PermissionsBitField.Flags.BanMembers)
+        ) {
+            await interaction.reply({
+                content: 'You need Ban Members to configure a honeypot.',
+                flags: MessageFlags.Ephemeral,
+            });
+            return;
+        }
+        await interaction.deferUpdate();
+    }
+    await next();
+};
 
 interface AISectionNotices {
     channels?: string;
-    deleteAllHistory?: string;
     persona?: string;
     status?: string;
 }
@@ -116,6 +156,7 @@ function personaIdToLabel(id: string): string {
 
 @Discord()
 @Category('Moderation')
+@Guard(UserHasPerm([PermissionsBitField.Flags.ManageGuild]), configControl)
 export class Config {
     @Slash({
         defaultMemberPermissions: [PermissionsBitField.Flags.ManageGuild],
@@ -146,7 +187,7 @@ export class Config {
             return;
         }
         const payload = await this.buildPayload(interaction.guild, selected);
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @ButtonComponent({ id: AI_ENABLE_BUTTON_ID })
@@ -172,39 +213,37 @@ export class Config {
         if (!(interaction.guild && interaction.isChannelSelectMenu())) {
             return;
         }
-        if (interaction.user.id !== interaction.message.interaction?.user.id) {
-            await interaction.reply({
-                content: 'Only the command executor can change AI channel settings.',
-                flags: MessageFlags.Ephemeral,
+        const { guild, values } = interaction;
+        const { me } = guild.members;
+        // An empty allow-list opens every channel. Only the explicit clear button may do so.
+        const usable =
+            values.length > 0 &&
+            values.every((id) => {
+                const channel = guild.channels.cache.get(id);
+                return (
+                    channel?.type === ChannelType.GuildText &&
+                    me
+                        ?.permissionsIn(channel)
+                        .has([
+                            PermissionsBitField.Flags.ViewChannel,
+                            PermissionsBitField.Flags.SendMessages,
+                        ])
+                );
+            });
+        if (!usable) {
+            await this.updateAIWithNotice(interaction, {
+                channels:
+                    '❌ No changes made. Choose text channels I can view and send messages in.',
             });
             return;
         }
-        if (interaction.values.length === 0) {
-            await interaction.deferUpdate();
-            return;
-        }
-        const { me } = interaction.guild.members;
-        const canSend = me
-            ? interaction.values.filter((id) => {
-                  const ch = interaction.guild!.channels.cache.get(id);
-                  return ch && me.permissionsIn(ch).has(PermissionsBitField.Flags.SendMessages);
-              })
-            : [];
-        await setAIAllowedChannels(interaction.guild.id, canSend);
+        await setAIAllowedChannels(guild.id, values);
         await this.updateAIWithNotice(interaction, { channels: '✅ Channels updated.' });
     }
 
     @ButtonComponent({ id: AI_CHANNEL_CLEAR_ID })
     async onAiChannelClear(interaction: ButtonInteraction): Promise<void> {
         if (!interaction.guild) {
-            return;
-        }
-        const sourceInteraction = interaction.message.interaction;
-        if (!sourceInteraction || interaction.user.id !== sourceInteraction.user.id) {
-            await interaction.reply({
-                content: 'Only the command executor can change AI channel settings.',
-                flags: MessageFlags.Ephemeral,
-            });
             return;
         }
         await clearAIAllowedChannels(interaction.guild.id);
@@ -218,42 +257,77 @@ export class Config {
         if (!(interaction.guild && interaction.isStringSelectMenu())) {
             return;
         }
-        if (interaction.user.id !== interaction.message.interaction?.user.id) {
-            await interaction.reply({
-                content: 'Only the command executor can change the AI persona.',
-                flags: MessageFlags.Ephemeral,
+        const [value] = interaction.values;
+        if (!(value && Object.hasOwn(personas, value))) {
+            return;
+        }
+        if (value === (await getAIGuildPersona(interaction.guild.id))) {
+            await this.updateAIWithNotice(interaction, {
+                persona: 'Already selected. No history was cleared.',
             });
             return;
         }
-        const [value] = interaction.values;
-        const validPersona = value && personas[value];
-        if (!validPersona) {
-            await interaction.deferUpdate();
-            return;
-        }
-        await setAIGuildPersona(interaction.guild.id, value);
-        const deleted = await clearAllAIHistoryForGuild(interaction.guild.id);
-        await this.updateAIWithNotice(interaction, {
-            persona: `✅ Default persona updated. Cleared ${deleted.toLocaleString()} history entries for everyone in this server.`,
-        });
+        await this.confirmHistoryDeletion(interaction, value);
     }
 
     @ButtonComponent({ id: AI_DELETE_ALL_HISTORY_BUTTON_ID })
     async onAiDeleteAllHistory(interaction: ButtonInteraction): Promise<void> {
+        await this.confirmHistoryDeletion(interaction);
+    }
+
+    private async confirmHistoryDeletion(
+        interaction: ButtonInteraction | AnySelectMenuInteraction,
+        persona?: string
+    ): Promise<void> {
+        const action = persona ? `Switch to **${personaIdToLabel(persona)}** and delete` : 'Delete';
+        const container = new ContainerBuilder()
+            .addTextDisplayComponents(
+                new TextDisplayBuilder().setContent(
+                    `## Clear server AI history?\n${action} every user's AI conversation history in this server? This cannot be undone.`
+                )
+            )
+            .addActionRowComponents((row) =>
+                row.addComponents(
+                    new ButtonBuilder()
+                        .setCustomId('cfg:ai:cancel')
+                        .setStyle(ButtonStyle.Secondary)
+                        .setLabel('Cancel'),
+                    new ButtonBuilder()
+                        .setCustomId(`cfg:ai:confirm:${persona ?? 'delete'}`)
+                        .setStyle(ButtonStyle.Danger)
+                        .setLabel('Delete history')
+                )
+            );
+        await interaction.editReply({ components: [container] });
+    }
+
+    @ButtonComponent({ id: /^cfg:ai:(?:cancel|confirm:[a-zA-Z]+)$/ })
+    async onAiHistoryDecision(interaction: ButtonInteraction): Promise<void> {
         if (!interaction.guild) {
             return;
         }
-        const sourceInteraction = interaction.message.interaction;
-        if (!sourceInteraction || interaction.user.id !== sourceInteraction.user.id) {
-            await interaction.reply({
-                content: 'Only the command executor can use this action.',
-                flags: MessageFlags.Ephemeral,
+        const [, , action, persona] = interaction.customId.split(':');
+        if (action !== 'confirm' || !persona) {
+            await this.updateAIWithNotice(interaction, {
+                status: 'Cancelled. No history was cleared.',
             });
             return;
         }
+        if (persona !== 'delete') {
+            if (
+                !Object.hasOwn(personas, persona) ||
+                persona === (await getAIGuildPersona(interaction.guild.id))
+            ) {
+                await this.updateAIWithNotice(interaction, {
+                    persona: 'No persona change. No history was cleared.',
+                });
+                return;
+            }
+            await setAIGuildPersona(interaction.guild.id, persona);
+        }
         const deleted = await clearAllAIHistoryForGuild(interaction.guild.id);
         await this.updateAIWithNotice(interaction, {
-            deleteAllHistory: `✅ Deleted ${deleted.toLocaleString()} history entries for this server.`,
+            status: `✅ Cleared ${deleted.toLocaleString()} history entries for this server.`,
         });
     }
 
@@ -268,7 +342,7 @@ export class Config {
             { returnDocument: 'after', upsert: true }
         );
         const payload = await this.buildPayload(interaction.guild, 'ads');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @ButtonComponent({ id: ADS_DISABLE_BUTTON_ID })
@@ -278,7 +352,7 @@ export class Config {
         }
         await AdsProtection.deleteOne({ GuildId: interaction.guild.id });
         const payload = await this.buildPayload(interaction.guild, 'ads');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @ButtonComponent({ id: DAD_ENABLE_BUTTON_ID })
@@ -292,7 +366,7 @@ export class Config {
             { returnDocument: 'after', upsert: true }
         );
         const payload = await this.buildPayload(interaction.guild, 'dad');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @ButtonComponent({ id: DAD_DISABLE_BUTTON_ID })
@@ -302,7 +376,7 @@ export class Config {
         }
         await Dad.deleteOne({ GuildId: interaction.guild.id });
         const payload = await this.buildPayload(interaction.guild, 'dad');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @ButtonComponent({ id: ROCK_ENABLE_BUTTON_ID })
@@ -316,7 +390,7 @@ export class Config {
             { returnDocument: 'after', upsert: true }
         );
         const payload = await this.buildPayload(interaction.guild, 'rock');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @ButtonComponent({ id: ROCK_DISABLE_BUTTON_ID })
@@ -330,7 +404,7 @@ export class Config {
             { returnDocument: 'after', upsert: true }
         );
         const payload = await this.buildPayload(interaction.guild, 'rock');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @SelectMenuComponent({ id: ROLEMENU_SELECT_ID })
@@ -347,7 +421,6 @@ export class Config {
         const botMember = guild.members.me;
 
         if (!botMember) {
-            await interaction.deferUpdate();
             return;
         }
 
@@ -376,7 +449,7 @@ export class Config {
         );
 
         const payload = await this.buildPayload(guild, 'rolemenu');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @ButtonComponent({ id: ROLEMENU_CLEAR_BUTTON_ID })
@@ -392,7 +465,7 @@ export class Config {
         );
 
         const payload = await this.buildPayload(interaction.guild, 'rolemenu');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @SelectMenuComponent({ id: AUTOROLE_SELECT_ID })
@@ -404,14 +477,13 @@ export class Config {
         try {
             const [roleId] = interaction.values;
             if (!roleId) {
-                await interaction.deferUpdate();
                 return;
             }
 
             const role = interaction.guild.roles.cache.get(roleId);
             if (!role) {
                 const payload = await this.buildPayload(interaction.guild, 'autorole');
-                await interaction.update(payload);
+                await interaction.editReply(payload);
                 return;
             }
 
@@ -420,19 +492,19 @@ export class Config {
 
             if (!botMember) {
                 const payload = await this.buildPayload(interaction.guild, 'autorole');
-                await interaction.update(payload);
+                await interaction.editReply(payload);
                 return;
             }
 
             if (role.position >= member.roles.highest.position) {
                 const payload = await this.buildPayload(interaction.guild, 'autorole');
-                await interaction.update(payload);
+                await interaction.editReply(payload);
                 return;
             }
 
             if (role.position >= botMember.roles.highest.position) {
                 const payload = await this.buildPayload(interaction.guild, 'autorole');
-                await interaction.update(payload);
+                await interaction.editReply(payload);
                 return;
             }
 
@@ -443,14 +515,12 @@ export class Config {
             );
 
             const payload = await this.buildPayload(interaction.guild, 'autorole');
-            await interaction.update(payload);
+            await interaction.editReply(payload);
         } catch (error) {
             log.error('AutoRole select failed', error);
-            if (interaction.deferred || interaction.replied) {
-                return;
-            }
-            await interaction.deferUpdate().catch((deferError) => {
-                log.error('AutoRole deferUpdate failed', deferError);
+            await interaction.followUp({
+                content: 'Could not update AutoRole. Check permissions and try again.',
+                flags: MessageFlags.Ephemeral,
             });
         }
     }
@@ -462,7 +532,7 @@ export class Config {
         }
         await AutoRole.deleteOne({ GuildId: interaction.guild.id });
         const payload = await this.buildPayload(interaction.guild, 'autorole');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @SelectMenuComponent({ id: BIRTHDAY_CHANNEL_SELECT_ID })
@@ -477,7 +547,7 @@ export class Config {
         }
         await BirthdayConfig.deleteOne({ GuildId: interaction.guild.id });
         const payload = await this.buildPayload(interaction.guild, 'birthday');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @SelectMenuComponent({ id: LOGGING_CHANNEL_SELECT_ID })
@@ -492,7 +562,7 @@ export class Config {
         }
         await Logging.deleteOne({ GuildId: interaction.guild.id });
         const payload = await this.buildPayload(interaction.guild, 'logging');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @SelectMenuComponent({ id: STARBOARD_CHANNEL_SELECT_ID })
@@ -507,12 +577,52 @@ export class Config {
         }
         await StarBoard.deleteOne({ GuildId: interaction.guild.id });
         const payload = await this.buildPayload(interaction.guild, 'starboard');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @SelectMenuComponent({ id: HONEYPOT_CHANNEL_SELECT_ID })
     async onHoneypotChannel(interaction: ChannelSelectMenuInteraction): Promise<void> {
-        await this.handleChannelConfigSelection(interaction, 'honeypot');
+        const [channelId] = interaction.values;
+        if (!(interaction.guild && channelId)) {
+            return;
+        }
+        const config = await Honeypot.findOne({ GuildId: interaction.guild.id });
+        const mode = resolveHoneypotMode(config?.Mode);
+        const consequence =
+            mode === 'softban' ? 'remove members and let them rejoin' : 'permanently ban members';
+        const container = new ContainerBuilder()
+            .addTextDisplayComponents(
+                new TextDisplayBuilder().setContent(
+                    `## Arm <#${channelId}> as a honeypot?\nPosting here will ${consequence} and delete their last seven days of messages across this server. Only use a dedicated trap channel.`
+                )
+            )
+            .addActionRowComponents((row) =>
+                row.addComponents(
+                    new ButtonBuilder()
+                        .setCustomId('cfg:honeypot:cancel')
+                        .setStyle(ButtonStyle.Secondary)
+                        .setLabel('Cancel'),
+                    new ButtonBuilder()
+                        .setCustomId(`cfg:honeypot:arm:${channelId}:${mode}`)
+                        .setStyle(ButtonStyle.Danger)
+                        .setLabel('Arm honeypot')
+                )
+            );
+        await interaction.editReply({ components: [container] });
+    }
+
+    @ButtonComponent({ id: /^cfg:honeypot:(?:cancel|arm:\d+:(?:ban|softban))$/ })
+    async onHoneypotDecision(interaction: ButtonInteraction): Promise<void> {
+        const [, , action, channelId, mode] = interaction.customId.split(':');
+        if (action !== 'arm' || !channelId || !mode) {
+            await this.updateModuleWithNotice(
+                interaction,
+                'honeypot',
+                'Cancelled. No settings changed.'
+            );
+            return;
+        }
+        await this.handleChannelConfigSelection(interaction, 'honeypot', channelId, mode);
     }
 
     @ButtonComponent({ id: HONEYPOT_DISABLE_BUTTON_ID })
@@ -520,9 +630,10 @@ export class Config {
         if (!interaction.guild) {
             return;
         }
-        await Honeypot.deleteOne({ GuildId: interaction.guild.id });
+        const previous = await Honeypot.findOneAndDelete({ GuildId: interaction.guild.id });
+        await retireHoneypotWarning(interaction.guild, previous);
         const payload = await this.buildPayload(interaction.guild, 'honeypot');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @SelectMenuComponent({ id: HONEYPOT_MODE_SELECT_ID })
@@ -531,26 +642,37 @@ export class Config {
             return;
         }
         const [selected] = interaction.values;
-        const mode = resolveHoneypotMode(selected);
+        if (selected !== 'ban' && selected !== 'softban') {
+            return;
+        }
+        const mode = selected;
 
-        const honeypot = await Honeypot.findOneAndUpdate(
-            { GuildId: interaction.guild.id },
-            { $set: { Mode: mode } },
-            { returnDocument: 'after', upsert: true }
-        );
-
-        // Keep the live warning message copy in sync with the new mode.
+        // Never escalate a soft ban to a permanent ban without updating the warning.
+        const honeypot = await Honeypot.findOne({ GuildId: interaction.guild.id });
         if (honeypot?.ChannelId && honeypot.WarningMessageId) {
-            await editHoneypotWarningMessage(interaction.guild, {
+            const edited = await editHoneypotWarningMessage(interaction.guild, {
                 actionCount: honeypot.ActionCount ?? 0,
                 channelId: honeypot.ChannelId,
                 messageId: honeypot.WarningMessageId,
                 mode,
             });
+            if (!edited) {
+                await this.updateModuleWithNotice(
+                    interaction,
+                    'honeypot',
+                    '❌ Could not update the warning. Mode unchanged. Select the channel again to post a fresh warning.'
+                );
+                return;
+            }
         }
+        await Honeypot.findOneAndUpdate(
+            { GuildId: interaction.guild.id },
+            { $set: { Mode: mode } },
+            { upsert: true }
+        );
 
         const payload = await this.buildPayload(interaction.guild, 'honeypot');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     @SelectMenuComponent({ id: WELCOME_CHANNEL_SELECT_ID })
@@ -565,19 +687,16 @@ export class Config {
         }
         await Welcome.deleteOne({ GuildId: interaction.guild.id });
         const payload = await this.buildPayload(interaction.guild, 'welcome');
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
     private async handleChannelConfigSelection(
-        interaction: ChannelSelectMenuInteraction,
-        module: 'birthday' | 'honeypot' | 'logging' | 'starboard' | 'welcome'
+        interaction: ChannelSelectMenuInteraction | ButtonInteraction,
+        module: 'birthday' | 'honeypot' | 'logging' | 'starboard' | 'welcome',
+        channelId = 'values' in interaction ? interaction.values[0] : undefined,
+        confirmedMode?: string
     ): Promise<void> {
-        if (!interaction.guild) {
-            return;
-        }
-
-        const [channelId] = interaction.values;
-        if (!channelId) {
+        if (!(interaction.guild && channelId)) {
             return;
         }
 
@@ -594,7 +713,10 @@ export class Config {
         if (
             !interaction.guild.members.me
                 ?.permissionsIn(channel)
-                .has(PermissionsBitField.Flags.SendMessages)
+                .has([
+                    PermissionsBitField.Flags.ViewChannel,
+                    PermissionsBitField.Flags.SendMessages,
+                ])
         ) {
             await this.updateModuleWithNotice(
                 interaction,
@@ -606,12 +728,19 @@ export class Config {
 
         if (
             module === 'honeypot' &&
-            !interaction.guild.members.me?.permissions.has(PermissionsBitField.Flags.BanMembers)
+            !(
+                interaction.guild.members.me?.permissions.has(
+                    PermissionsBitField.Flags.BanMembers
+                ) &&
+                interaction.guild.members.me
+                    .permissionsIn(channel)
+                    .has(PermissionsBitField.Flags.ReadMessageHistory)
+            )
         ) {
             await this.updateModuleWithNotice(
                 interaction,
                 module,
-                '❌ I need the `Ban Members` permission before Honeypot can be enabled.'
+                '❌ I need Ban Members and Read Message History before Honeypot can be enabled.'
             );
             return;
         }
@@ -649,92 +778,53 @@ export class Config {
         }
 
         if (module === 'honeypot') {
-            // Preserve Mode/ActionCount when re-selecting a channel; only ChannelId changes.
-            const honeypot = await Honeypot.findOneAndUpdate(
-                { GuildId: interaction.guild.id },
-                { $set: { ChannelId: channel.id } },
-                { returnDocument: 'after', upsert: true }
-            );
+            // Post the warning before arming a new channel. A failed send leaves
+            // the previous channel and its warning intact.
+            const honeypot = await Honeypot.findOne({ GuildId: interaction.guild.id });
             const mode = resolveHoneypotMode(honeypot?.Mode);
+            if (mode !== confirmedMode) {
+                await this.updateModuleWithNotice(
+                    interaction,
+                    module,
+                    'Action mode changed. Choose a channel again to confirm the new mode.'
+                );
+                return;
+            }
             const actionCount = honeypot?.ActionCount ?? 0;
-
-            try {
-                const warningMessage = await channel.send({
+            const warning = await channel
+                .send({
                     components: [buildHoneypotWarningContainer(actionCount, mode)],
                     flags: MessageFlags.IsComponentsV2,
-                });
-                await Honeypot.findOneAndUpdate(
-                    { GuildId: interaction.guild.id },
-                    { $set: { WarningMessageId: warningMessage.id } },
-                    { returnDocument: 'after', upsert: true }
+                })
+                .catch(() => null);
+            if (!warning) {
+                await this.updateModuleWithNotice(
+                    interaction,
+                    module,
+                    '❌ Could not post the warning. Honeypot settings were not changed.'
                 );
-            } catch {
-                // Warning post failed
+                return;
             }
+            const previous = await Honeypot.findOneAndUpdate(
+                { GuildId: interaction.guild.id },
+                { $set: { ChannelId: channel.id, WarningMessageId: warning.id } },
+                { returnDocument: 'before', upsert: true }
+            );
+            await retireHoneypotWarning(interaction.guild, previous);
         }
 
         const payload = await this.buildPayload(interaction.guild, module);
-        await interaction.update(payload);
+        await interaction.editReply(payload);
     }
 
-    private async resolveConfiguredChannelMention(
-        guild: Guild,
-        module: 'birthday' | 'honeypot' | 'logging' | 'starboard' | 'welcome',
-        channelId?: string | null
-    ): Promise<string> {
+    // Viewing a panel must never clear settings on a cache miss or a failed fetch.
+    private configuredChannelMention(guild: Guild, channelId?: string | null): string {
         if (!channelId) {
             return '`Not Set`';
         }
-
-        const channel =
-            guild.channels.cache.get(channelId) ??
-            (await guild.channels.fetch(channelId).catch(() => null));
-
-        if (!channel || channel.type !== ChannelType.GuildText) {
-            if (module === 'birthday') {
-                await BirthdayConfig.findOneAndUpdate(
-                    { GuildId: guild.id },
-                    { $set: { ChannelId: null } },
-                    { returnDocument: 'after', upsert: true }
-                );
-            }
-
-            if (module === 'logging') {
-                await Logging.findOneAndUpdate(
-                    { GuildId: guild.id },
-                    { $set: { ChannelId: null } },
-                    { returnDocument: 'after', upsert: true }
-                );
-            }
-
-            if (module === 'starboard') {
-                await StarBoard.findOneAndUpdate(
-                    { GuildId: guild.id },
-                    { $set: { ChannelId: null } },
-                    { returnDocument: 'after', upsert: true }
-                );
-            }
-
-            if (module === 'welcome') {
-                await Welcome.findOneAndUpdate(
-                    { GuildId: guild.id },
-                    { $set: { ChannelId: null } },
-                    { returnDocument: 'after', upsert: true }
-                );
-            }
-
-            if (module === 'honeypot') {
-                await Honeypot.findOneAndUpdate(
-                    { GuildId: guild.id },
-                    { $set: { ChannelId: null } },
-                    { returnDocument: 'after', upsert: true }
-                );
-            }
-
-            return '`Not Set`';
-        }
-
-        return `<#${channel.id}>`;
+        return guild.channels.cache.get(channelId)?.type === ChannelType.GuildText
+            ? `<#${channelId}>`
+            : `Unavailable (\`${channelId}\`)`;
     }
 
     private async sanitizeRoleMenuRoles(guild: Guild): Promise<string[]> {
@@ -979,11 +1069,7 @@ export class Config {
 
         if (module === 'birthday') {
             const birthday = await BirthdayConfig.findOne({ GuildId: guild.id });
-            const channelMention = await this.resolveConfiguredChannelMention(
-                guild,
-                'birthday',
-                birthday?.ChannelId
-            );
+            const channelMention = this.configuredChannelMention(guild, birthday?.ChannelId);
             const isEnabled = channelMention !== '`Not Set`';
             return {
                 controls: [
@@ -1008,11 +1094,7 @@ export class Config {
 
         if (module === 'honeypot') {
             const honeypot = await Honeypot.findOne({ GuildId: guild.id });
-            const channelMention = await this.resolveConfiguredChannelMention(
-                guild,
-                'honeypot',
-                honeypot?.ChannelId
-            );
+            const channelMention = this.configuredChannelMention(guild, honeypot?.ChannelId);
             const isEnabled = channelMention !== '`Not Set`';
             const canBan = guild.members.me?.permissions.has(PermissionsBitField.Flags.BanMembers);
             const mode = resolveHoneypotMode(honeypot?.Mode);
@@ -1038,7 +1120,7 @@ export class Config {
                             : 'Select honeypot channel'
                         : 'Missing Ban Members permission'
                 )
-                .setMinValues(configuredChannelId ? 1 : 0)
+                .setMinValues(1)
                 .setMaxValues(1)
                 .addChannelTypes(ChannelType.GuildText)
                 .setDisabled(!canBan);
@@ -1072,20 +1154,22 @@ export class Config {
                         .setStyle(ButtonStyle.Danger)
                         .setDisabled(!isEnabled),
                 ],
-                lines: canBan
-                    ? ['> Pick a trap channel and action mode below.']
-                    : ['> ⚠️ I need the `Ban Members` permission before Honeypot can be enabled.'],
+                lines: [
+                    `> Channel: ${channelMention}`,
+                    isEnabled && !honeypot?.WarningMessageId
+                        ? '> ⚠️ Paused. Select a channel again to post a warning.'
+                        : '> Pick a dedicated trap channel. Posting there removes the member and purges seven days of messages.',
+                    canBan
+                        ? ''
+                        : '> ⚠️ I need the `Ban Members` permission before Honeypot can be enabled.',
+                ].filter(Boolean),
                 title: '# 🍯 Honeypot',
             };
         }
 
         if (module === 'logging') {
             const logging = await Logging.findOne({ GuildId: guild.id });
-            const channelMention = await this.resolveConfiguredChannelMention(
-                guild,
-                'logging',
-                logging?.ChannelId
-            );
+            const channelMention = this.configuredChannelMention(guild, logging?.ChannelId);
             const isEnabled = channelMention !== '`Not Set`';
             return {
                 controls: [
@@ -1110,11 +1194,7 @@ export class Config {
 
         if (module === 'starboard') {
             const starboard = await StarBoard.findOne({ GuildId: guild.id });
-            const channelMention = await this.resolveConfiguredChannelMention(
-                guild,
-                'starboard',
-                starboard?.ChannelId
-            );
+            const channelMention = this.configuredChannelMention(guild, starboard?.ChannelId);
             const isEnabled = channelMention !== '`Not Set`';
             return {
                 controls: [
@@ -1138,11 +1218,7 @@ export class Config {
         }
 
         const welcome = await Welcome.findOne({ GuildId: guild.id });
-        const channelMention = await this.resolveConfiguredChannelMention(
-            guild,
-            'welcome',
-            welcome?.ChannelId
-        );
+        const channelMention = this.configuredChannelMention(guild, welcome?.ChannelId);
         const isEnabled = channelMention !== '`Not Set`';
         return {
             controls: [
@@ -1173,18 +1249,7 @@ export class Config {
             return;
         }
         const payload = await this.buildPayload(interaction.guild, module, undefined, notice);
-        await interaction.update({ ...payload, flags: MessageFlags.IsComponentsV2 });
-        setTimeout(async () => {
-            try {
-                const clean = await this.buildPayload(interaction.guild!, module);
-                await interaction.editReply({
-                    ...clean,
-                    flags: MessageFlags.IsComponentsV2,
-                });
-            } catch {
-                // Ignore edit failures (e.g. token expired after 15 min).
-            }
-        }, AI_SECTION_NOTICE_TTL_MS);
+        await interaction.editReply({ ...payload, flags: MessageFlags.IsComponentsV2 });
     }
 
     private async updateAIWithNotice(
@@ -1195,18 +1260,7 @@ export class Config {
             return;
         }
         const payload = await this.buildPayload(interaction.guild, 'ai', notices);
-        await interaction.update({ ...payload, flags: MessageFlags.IsComponentsV2 });
-        setTimeout(async () => {
-            try {
-                const clean = await this.buildPayload(interaction.guild!, 'ai');
-                await interaction.editReply({
-                    ...clean,
-                    flags: MessageFlags.IsComponentsV2,
-                });
-            } catch {
-                // Ignore edit failures (e.g. token expired after 15 min).
-            }
-        }, AI_SECTION_NOTICE_TTL_MS);
+        await interaction.editReply({ ...payload, flags: MessageFlags.IsComponentsV2 });
     }
 
     private async buildPayload(
@@ -1316,7 +1370,7 @@ export class Config {
             ? personaIdToLabel(currentPersona.id)
             : personaIdToLabel(currentPersonaId);
         const personaLines = [
-            "> **⚠️ This sets the default persona.** Changing it will automatically clear everyone's AI history in this server.",
+            "> **⚠️ This sets the default persona.** Confirming a change will clear everyone's AI history in this server.",
             `> Current: **${personaLabel}**`,
             '> Use the dropdown to change how the AI behaves in this server.',
         ];
@@ -1326,9 +1380,6 @@ export class Config {
         const deleteAllLines = [
             "> Permanently delete every user's AI conversation history in this server.",
         ];
-        if (notices?.deleteAllHistory) {
-            deleteAllLines.push(`> ${notices.deleteAllHistory}`);
-        }
 
         const personaOptions = Object.entries(personas)
             .map(([value, persona]) => ({

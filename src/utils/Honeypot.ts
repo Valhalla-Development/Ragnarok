@@ -76,13 +76,13 @@ export async function editHoneypotWarningMessage(
         messageId: string;
         mode: HoneypotMode;
     }
-): Promise<void> {
+): Promise<boolean> {
     try {
         const channel =
             guild.channels.cache.get(options.channelId) ??
             (await guild.channels.fetch(options.channelId));
         if (!channel || channel.type !== ChannelType.GuildText) {
-            return;
+            return false;
         }
 
         const warningMessage = await channel.messages.fetch(options.messageId);
@@ -90,13 +90,47 @@ export async function editHoneypotWarningMessage(
             components: [buildHoneypotWarningContainer(options.actionCount, options.mode)],
             flags: MessageFlags.IsComponentsV2,
         });
+        return true;
     } catch (error) {
         if ((error as { code?: number }).code === 10_008) {
-            await Honeypot.findOneAndUpdate(
-                { GuildId: guild.id },
-                { $set: { WarningMessageId: null } },
-                { returnDocument: 'after', upsert: true }
-            ).catch(() => null);
+            await clearDeletedHoneypotWarning(guild.id, options.channelId, [options.messageId]);
         }
+        return false;
+    }
+}
+
+/** Match the exact warning so an old deletion cannot pause a newly armed channel. */
+export async function clearDeletedHoneypotWarning(
+    guildId: string,
+    channelId: string,
+    messageIds: string[]
+): Promise<void> {
+    await Honeypot.updateOne(
+        { ChannelId: channelId, GuildId: guildId, WarningMessageId: { $in: messageIds } },
+        { $set: { WarningMessageId: null } }
+    );
+}
+
+/** Retire the previous warning once a replacement is active or the trap is disabled. */
+export async function retireHoneypotWarning(
+    guild: Guild,
+    previous: { ChannelId?: string | null; WarningMessageId?: string | null } | null
+): Promise<void> {
+    if (!(previous?.ChannelId && previous.WarningMessageId)) {
+        return;
+    }
+    const channel = guild.channels.cache.get(previous.ChannelId);
+    if (channel?.type === ChannelType.GuildText) {
+        // The old channel may already be gone or inaccessible.
+        await channel.messages
+            .edit(previous.WarningMessageId, {
+                components: [
+                    new TextDisplayBuilder().setContent(
+                        'This honeypot warning is no longer active.'
+                    ),
+                ],
+                flags: MessageFlags.IsComponentsV2,
+            })
+            .catch(() => null);
     }
 }

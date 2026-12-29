@@ -2,6 +2,7 @@ import { ChannelType, Events, MessageFlags, PermissionsBitField } from 'discord.
 import type { ArgsOf, Client } from 'discordx';
 import { Discord, On } from 'discordx';
 import Logging from '../mongo/Logging.js';
+import { clearDeletedHoneypotWarning } from '../utils/Honeypot.js';
 import { RagnarokContainer } from '../utils/Util.js';
 
 /**
@@ -30,6 +31,10 @@ export class MessageBulkDelete {
             return;
         }
 
+        if (messages.some((message) => !message.author || message.author.id === client.user?.id)) {
+            await clearDeletedHoneypotWarning(guild.id, channel.id, [...messages.keys()]);
+        }
+
         // If logging is enabled, send an embed to the set channel
         const logging = await Logging.findOne({ GuildId: guild.id });
         if (logging?.ChannelId) {
@@ -50,7 +55,7 @@ export class MessageBulkDelete {
                     'Messages Deleted',
                     `**Bulk Delete in ${channel}, ${messages.size} messages deleted**`
                 );
-                chn.send({
+                await chn.send({
                     allowedMentions: { parse: [] },
                     components: [container],
                     flags: MessageFlags.IsComponentsV2,
