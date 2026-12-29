@@ -63,14 +63,25 @@ export class SetAnnouncement {
     async handleModal(interaction: ModalSubmitInteraction): Promise<void> {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-        const message = interaction.fields.getTextInputValue('announcement_text');
+        if (!config.OWNER_IDS.includes(interaction.user.id)) {
+            await RagnarokComponent(
+                interaction,
+                'Error',
+                'Only the bot owner can edit announcements.',
+                true
+            );
+            return;
+        }
+
+        const message = interaction.fields.getTextInputValue('announcement_text').trim();
+        if (!message) {
+            await RagnarokComponent(interaction, 'Error', 'Enter a non-empty announcement.', true);
+            return;
+        }
 
         try {
-            // Clear existing announcements to ensure only one active message
-            await Announcement.deleteMany({});
-
-            // Create the new announcement
-            await Announcement.create({ Message: message });
+            // A failed update must leave the previous announcement in place.
+            await Announcement.updateOne({}, { $set: { Message: message } }, { upsert: true });
 
             await RagnarokComponent(
                 interaction,

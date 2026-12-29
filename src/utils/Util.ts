@@ -327,21 +327,19 @@ export async function RagnarokComponent(
         .addSeparatorComponents((s) => s.setSpacing(SeparatorSpacingSize.Small))
         .addTextDisplayComponents(contentLine);
 
+    const response = { allowedMentions: { parse: [] }, components: [container] };
     const flags = ephemeral
         ? MessageFlags.Ephemeral + MessageFlags.IsComponentsV2
         : MessageFlags.IsComponentsV2;
 
     try {
-        if (interaction.deferred) {
-            await interaction.editReply({
-                components: [container],
-                flags,
-            });
+        // Visibility is fixed at deferReply. Discord rejects changing it in an edit.
+        if (interaction.replied) {
+            await interaction.followUp({ ...response, flags });
+        } else if (interaction.deferred) {
+            await interaction.editReply({ ...response, flags: MessageFlags.IsComponentsV2 });
         } else {
-            await interaction.reply({
-                components: [container],
-                flags,
-            });
+            await interaction.reply({ ...response, flags });
         }
     } catch (error) {
         log.error('Failed to send component response', error);
@@ -704,7 +702,7 @@ export async function handleError(client: Client, error: unknown): Promise<void>
      * @returns The truncated description
      */
     function truncateDescription(description: string): string {
-        const maxLength = 4096;
+        const maxLength = 3900;
         if (description.length <= maxLength) {
             return description;
         }

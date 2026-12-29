@@ -1,8 +1,26 @@
-import { codeBlock, Events, MessageFlags } from 'discord.js';
+import { codeBlock, Events, MessageFlags, type RepliableInteraction } from 'discord.js';
 import { type ArgsOf, type Client, Discord, On } from 'discordx';
 import { config } from '../config/Config.js';
 import { log } from '../utils/Console.js';
 import { getTextChannel, handleError, RagnarokContainer, updateLevel } from '../utils/Util.js';
+
+/** Keep component menus intact when a deferred update fails. */
+async function reportFailure(interaction: RepliableInteraction, content: string) {
+    if (interaction.replied) {
+        return;
+    }
+    const response = { allowedMentions: { parse: [] }, content };
+    if (!interaction.deferred) {
+        await interaction.reply({ ...response, flags: MessageFlags.Ephemeral });
+    } else if (
+        interaction.isMessageComponent() ||
+        (interaction.isModalSubmit() && interaction.isFromMessage())
+    ) {
+        await interaction.followUp({ ...response, flags: MessageFlags.Ephemeral });
+    } else {
+        await interaction.editReply(response);
+    }
+}
 
 @Discord()
 export class InteractionCreate {
@@ -13,41 +31,52 @@ export class InteractionCreate {
      */
     @On({ event: Events.InteractionCreate })
     async onInteraction([interaction]: ArgsOf<'interactionCreate'>, client: Client) {
-        // Check if the interaction is in a guild text-based channel, and is a supported interaction type.
-        if (
-            !(
-                interaction.guild &&
-                interaction.channel?.isTextBased() &&
-                (interaction.isButton() ||
-                    interaction.isStringSelectMenu() ||
-                    interaction.isRoleSelectMenu() ||
-                    interaction.isChannelSelectMenu() ||
-                    interaction.isMentionableSelectMenu() ||
-                    interaction.isChatInputCommand() ||
-                    interaction.isContextMenuCommand() ||
-                    interaction.isModalSubmit() ||
-                    interaction.isUserSelectMenu())
-            )
-        ) {
+        if (interaction.isAutocomplete()) {
+            try {
+                await client.executeInteraction(interaction);
+            } catch (error) {
+                if (!interaction.responded) {
+                    await interaction.respond([]).catch(() => null);
+                }
+                await handleError(client, error);
+            }
+            return;
+        }
+        if (!interaction.isRepliable()) {
             return;
         }
 
-        /**
-         * Update Level module
-         */
-        if (interaction.isCommand()) {
-            await updateLevel(interaction);
-        }
-
         try {
-            await client.executeInteraction(interaction);
-        } catch (err) {
-            await handleError(client, err);
-        }
+            if (!(interaction.guild && interaction.channel?.isTextBased())) {
+                await reportFailure(interaction, 'Use this command in a server text channel.');
+                return;
+            }
 
-        // Ignore honeypot counter button clicks.
-        if (interaction.isButton() && interaction.customId === 'honeypot:counter') {
-            interaction.deferUpdate();
+            // Counter buttons are informational and have no command handler.
+            if (interaction.isButton() && interaction.customId === 'honeypot:counter') {
+                await interaction.deferUpdate();
+                return;
+            }
+
+            const result = await client.executeInteraction(interaction);
+            if (interaction.isCommand()) {
+                if (result === null && !(interaction.deferred || interaction.replied)) {
+                    await reportFailure(
+                        interaction,
+                        'This command is unavailable. Try /help for the current list.'
+                    );
+                    return;
+                }
+                // XP writes must never hold up the initial Discord acknowledgment.
+                await updateLevel(interaction);
+            }
+        } catch (error) {
+            await reportFailure(
+                interaction,
+                'Something went wrong. Check the result before trying again.'
+            ).catch(() => log.warn('Could not acknowledge the failed interaction'));
+            await handleError(client, error);
+            return;
         }
 
         if (config.ENABLE_LOGGING) {
@@ -55,7 +84,9 @@ export class InteractionCreate {
                 return;
             }
 
-            const reply = await interaction.fetchReply().catch(() => null);
+            const reply = interaction.ephemeral
+                ? null
+                : await interaction.fetchReply().catch(() => null);
 
             const jumpUrl =
                 reply?.guildId && reply?.channelId && reply?.id
@@ -63,7 +94,8 @@ export class InteractionCreate {
                     : undefined;
 
             const nowInSeconds = Math.floor(Date.now() / 1000);
-            const executedCommand = interaction.toString();
+            // Options may contain private prompts, announcements or moderation details.
+            const executedCommand = `/${interaction.commandName}`;
 
             const channelName =
                 interaction.channel && 'name' in interaction.channel && interaction.channel.name
