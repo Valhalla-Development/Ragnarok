@@ -11,6 +11,7 @@ import {
 } from 'discord.js';
 import Balance from '../../mongo/Balance.js';
 import { RagnarokComponent, RagnarokContainer } from '../Util.js';
+import { parseCoinAmount } from './Transfers.js';
 
 const expiredRound = 'This round has ended. Choose Coin Flip to place another wager.';
 
@@ -110,15 +111,8 @@ export class CoinFlip {
             return;
         }
 
-        const input = interaction.fields.getTextInputValue('amountField').trim();
-        const amount = Number(input.replaceAll(',', ''));
-        if (
-            !(
-                /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(input) &&
-                Number.isSafeInteger(amount) &&
-                amount > 0
-            )
-        ) {
+        const amount = parseCoinAmount(interaction.fields.getTextInputValue('amountField'));
+        if (!amount) {
             this.cancel();
             await RagnarokComponent(
                 interaction,

@@ -3,6 +3,7 @@ import {
     ApplicationCommandOptionType,
     type CommandInteraction,
     type GuildMember,
+    type User,
 } from 'discord.js';
 import { Discord, Slash, SlashOption } from 'discordx';
 import { getOrCreateBalance } from '../../utils/economy/Profile.js';
@@ -27,35 +28,19 @@ export class Give {
             required: true,
             type: ApplicationCommandOptionType.User,
         })
-        user: GuildMember,
+        user: GuildMember | User,
         @SlashOption({
             description: 'Amount to give the user',
             minValue: 10,
             name: 'amount',
             required: true,
-            type: ApplicationCommandOptionType.Number,
+            type: ApplicationCommandOptionType.Integer,
         })
         amount: number,
         interaction: CommandInteraction
     ): Promise<void> {
-        await interaction.deferReply();
-
-        if (!Number.isFinite(amount) || amount < 10 || amount > Number.MAX_SAFE_INTEGER) {
+        if (!Number.isSafeInteger(amount) || amount < 10) {
             await RagnarokComponent(interaction, 'Error', 'Please enter a valid amount.', true);
-            return;
-        }
-
-        const balance = await getOrCreateBalance(interaction);
-
-        const otherB = await getOrCreateBalance(interaction, user.id, interaction.guild!.id);
-
-        if (!balance) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Could not load your balance. Send a message in this server to create an economy profile, then retry the give.',
-                true
-            );
             return;
         }
 
@@ -69,27 +54,22 @@ export class Give {
             return;
         }
 
-        if (!otherB) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                `${user} does not have an economy account. They will instantly open one when they send a message within this guild.`,
-                true
-            );
+        if (!('user' in user) || user.user.bot) {
+            await RagnarokComponent(interaction, 'Error', 'Choose a player in this server.', true);
             return;
         }
+        await interaction.deferReply();
+        const [balance, otherB] = await Promise.all([
+            getOrCreateBalance(interaction),
+            getOrCreateBalance(interaction, user.id),
+        ]);
 
         const senderBank = Number(balance.Bank ?? 0);
-        if (senderBank === 0) {
-            await RagnarokComponent(interaction, 'Error', 'You only have 💰', true);
-            return;
-        }
-
         if (amount > senderBank) {
             await RagnarokComponent(
                 interaction,
                 'Error',
-                `\`${senderBank.toLocaleString('en')}\`\nPlease try again with a valid amount.`,
+                'There is not enough in your bank. Check `/economy` and choose a smaller amount.',
                 true
             );
             return;
@@ -109,7 +89,7 @@ export class Give {
         await RagnarokComponent(
             interaction,
             'Success',
-            `You have paid ${user} the sum of: 💰 \`${amount.toLocaleString('en')}\``
+            `You paid ${user} 💰 \`${amount.toLocaleString('en')}\``
         );
     }
 }

@@ -173,8 +173,7 @@ export class EconomyCommand {
         }
 
         const amountInput = interaction.fields.getTextInputValue('withdrawAmount');
-        const amount = Number(amountInput.replace(/,/g, ''));
-        await instance.processWithdraw(interaction, amount);
+        await instance.processWithdraw(interaction, amountInput);
     }
 
     @SelectMenuComponent({ id: /^economy_shop_action_select_.*/ })

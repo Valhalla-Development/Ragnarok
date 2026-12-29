@@ -16,6 +16,21 @@ import { RagnarokComponent } from '../Util.js';
 import { getOrCreateBalance } from './Profile.js';
 import { clearEconomyViewTimer } from './SessionTimers.js';
 
+export interface HomeButtons {
+    baltopButton: ButtonBuilder;
+    claimButton: ButtonBuilder;
+    depositButton: ButtonBuilder;
+    farmButton: ButtonBuilder;
+    fishButton: ButtonBuilder;
+    gambleButton?: ButtonBuilder;
+    harvestButton?: ButtonBuilder;
+    heistButton: ButtonBuilder;
+    itemsButton: ButtonBuilder;
+    plantButton?: ButtonBuilder;
+    shopButton?: ButtonBuilder;
+    withdrawButton: ButtonBuilder;
+}
+
 /**
  * Builds the home container with all sections
  * @param interaction - The interaction to get user data from
@@ -38,20 +53,7 @@ export function buildHomeContainer(
     currentTotalFish: number,
     currentTotalFarm: number,
     claimUserTime: number,
-    buttons: {
-        baltopButton: ButtonBuilder;
-        gambleButton?: ButtonBuilder;
-        depositButton: ButtonBuilder;
-        heistButton: ButtonBuilder;
-        fishButton: ButtonBuilder;
-        farmButton: ButtonBuilder;
-        plantButton?: ButtonBuilder;
-        harvestButton?: ButtonBuilder;
-        shopButton?: ButtonBuilder;
-        itemsButton: ButtonBuilder;
-        claimButton: ButtonBuilder;
-        withdrawButton: ButtonBuilder;
-    },
+    buttons: HomeButtons,
     wealthStatusMessage?: string,
     claimStatusMessage?: string
 ): ContainerBuilder {
@@ -284,20 +286,7 @@ export function buildHomeContainer(
  */
 export async function updateHomeContainer(
     interaction: CommandInteraction | ButtonInteraction | ModalSubmitInteraction,
-    buttons: {
-        baltopButton: ButtonBuilder;
-        gambleButton?: ButtonBuilder;
-        depositButton: ButtonBuilder;
-        heistButton: ButtonBuilder;
-        fishButton: ButtonBuilder;
-        farmButton: ButtonBuilder;
-        plantButton?: ButtonBuilder;
-        harvestButton?: ButtonBuilder;
-        shopButton?: ButtonBuilder;
-        itemsButton: ButtonBuilder;
-        claimButton: ButtonBuilder;
-        withdrawButton: ButtonBuilder;
-    },
+    buttons: HomeButtons,
     wealthStatusMessage?: string,
     claimStatusMessage?: string
 ): Promise<ContainerBuilder | null> {
@@ -379,20 +368,7 @@ export async function updateHomeContainer(
  */
 export async function handleHome(
     interaction: CommandInteraction | ButtonInteraction,
-    buttons: {
-        baltopButton: ButtonBuilder;
-        gambleButton?: ButtonBuilder;
-        depositButton: ButtonBuilder;
-        heistButton: ButtonBuilder;
-        fishButton: ButtonBuilder;
-        farmButton: ButtonBuilder;
-        plantButton?: ButtonBuilder;
-        harvestButton?: ButtonBuilder;
-        shopButton?: ButtonBuilder;
-        itemsButton: ButtonBuilder;
-        claimButton: ButtonBuilder;
-        withdrawButton: ButtonBuilder;
-    }
+    buttons: HomeButtons
 ) {
     if (interaction.isButton()) {
         clearEconomyViewTimer(interaction.message.id);
@@ -401,7 +377,22 @@ export async function handleHome(
         await interaction.deferReply();
     }
 
-    const homeContainer = await updateHomeContainer(interaction, buttons);
+    return await renderHome(interaction, buttons);
+}
+
+/** Keep a receipt visible until the next action to avoid another database read. */
+export async function renderHome(
+    interaction: CommandInteraction | ButtonInteraction | ModalSubmitInteraction,
+    buttons: HomeButtons,
+    wealthStatusMessage?: string,
+    claimStatusMessage?: string
+) {
+    const homeContainer = await updateHomeContainer(
+        interaction,
+        buttons,
+        wealthStatusMessage,
+        claimStatusMessage
+    );
     if (!homeContainer) {
         return;
     }

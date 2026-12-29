@@ -124,3 +124,102 @@ test('invalid wagers never reach the database or enable choices', async () => {
     }
     expect(settle).not.toHaveBeenCalled();
 });
+
+test('withdrawals reject invalid input and debit only an available balance', async () => {
+    const command = new EconomyCommand();
+    await openPanel(command, 'a');
+    const update = spyOn(Balance, 'updateOne').mockResolvedValue({ matchedCount: 0 });
+    const modal = (input: string) => ({
+        ...interaction('a', 'economy_withdraw_modal_123'),
+        isFromMessage: () => true,
+        fields: { getTextInputValue: () => input },
+    });
+    await command.withdrawModal(modal('-100'));
+    expect(update).not.toHaveBeenCalled();
+    const submit = modal('1,250');
+    await command.withdrawModal(submit);
+    expect(update.mock.calls[0]).toEqual([
+        { Bank: { $gte: 1250 }, IdJoined: '123-456' },
+        [
+            {
+                $set: {
+                    Bank: { $subtract: ['$Bank', 1250] },
+                    Cash: { $add: [{ $ifNull: ['$Cash', 0] }, 1250] },
+                },
+            },
+        ],
+        { updatePipeline: true },
+    ]);
+    expect(JSON.stringify(submit.editReply.mock.calls[0])).toContain('insufficient funds');
+});
+
+test('deposit moves the current wallet to the bank and reports the pre-update amount', async () => {
+    const command = new EconomyCommand();
+    await openPanel(command, 'a');
+    const write = spyOn(Balance, 'findOneAndUpdate')
+        .mockClear()
+        .mockResolvedValueOnce({ Cash: 32 });
+    const deposit = interaction('a', 'economy_deposit_123');
+    await command.buttonInteraction(deposit);
+    expect(write.mock.calls[0]).toEqual([
+        { Cash: { $gt: 0 }, IdJoined: '123-456' },
+        [{ $set: { Bank: { $add: [{ $ifNull: ['$Bank', 0] }, '$Cash'] }, Cash: 0 } }],
+        { projection: { Cash: 1 }, returnDocument: 'before', updatePipeline: true },
+    ]);
+    expect(JSON.stringify(deposit.editReply.mock.calls[0])).toContain('32');
+});
+
+test('concurrent claims match only due timers, with one receipt for the winning write', async () => {
+    const command = new EconomyCommand();
+    await openPanel(command, 'a');
+    const future = Date.now() + 100_000;
+    const profile = new Balance({
+        IdJoined: '123-456',
+        Daily: future,
+        Weekly: future,
+        Monthly: future,
+    });
+    spyOn(Balance, 'findOneAndUpdate').mockResolvedValue(profile);
+    spyOn(Math, 'random').mockReturnValue(0);
+    const update = spyOn(Balance, 'updateOne')
+        .mockResolvedValueOnce({ matchedCount: 1 })
+        .mockResolvedValueOnce({ matchedCount: 0 });
+    const first = interaction('a', 'economy_claim_123');
+    const second = interaction('a', 'economy_claim_123');
+    await Promise.all([command.buttonInteraction(first), command.buttonInteraction(second)]);
+    expect(update.mock.calls[0]).toEqual([
+        { IdJoined: '123-456', ClaimNewUser: null, Hourly: null },
+        { $inc: { Bank: 200, Total: 200 }, $set: { ClaimNewUser: 0, Hourly: expect.any(Number) } },
+    ]);
+    expect(JSON.stringify(first.editReply.mock.calls[0])).toContain('Hourly +200');
+    expect(JSON.stringify(second.editReply.mock.calls[0])).toContain('already claimed');
+});
+
+test('slash withdrawals enforce whole coins and share the menu debit', async () => {
+    const { Withdraw } = await import('../src/commands/economy/Withdraw.js');
+    const command = new Withdraw();
+    const slash = {
+        ...interaction('a', 'withdraw'),
+        deferred: true,
+        deferReply: mock(async () => {}),
+    };
+    const read = spyOn(Balance, 'findOneAndUpdate').mockResolvedValue({ IdJoined: '123-456' });
+    const write = spyOn(Balance, 'updateOne').mockResolvedValue({ matchedCount: 1 });
+    await command.withdraw(10.1, slash);
+    expect(read).not.toHaveBeenCalled();
+    await command.withdraw(10, slash);
+    expect(write.mock.calls[0][0]).toEqual({ Bank: { $gte: 10 }, IdJoined: '123-456' });
+    expect(JSON.stringify(slash.editReply.mock.calls[1])).toContain('withdrawn');
+});
+
+test('give rejects bots, nonmembers, and fractional coins before opening accounts', async () => {
+    const { Give } = await import('../src/commands/economy/Give.js');
+    const command = new Give();
+    const slash = interaction('a', 'give');
+    const read = spyOn(Balance, 'findOneAndUpdate');
+    await command.give({ id: '555', user: { bot: true } }, 50, slash);
+    await command.give({ id: '555', bot: false }, 50, slash);
+    await command.give({ id: '555', user: { bot: false } }, 50.5, slash);
+    expect(read).not.toHaveBeenCalled();
+    expect(slash.reply).toHaveBeenCalledTimes(3);
+});

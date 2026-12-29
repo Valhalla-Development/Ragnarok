@@ -239,7 +239,7 @@ export class Economy {
     /**
      * Processes the withdraw modal submission by updating balances.
      */
-    async processWithdraw(interaction: ModalSubmitInteraction, amount: number) {
+    async processWithdraw(interaction: ModalSubmitInteraction, amount: string) {
         await handleWithdraw(interaction, amount, this.getButtons());
     }
 
@@ -247,7 +247,7 @@ export class Economy {
      * Asynchronously handles the claim button interaction.
      */
     async claim(interaction: ButtonInteraction) {
-        await handleClaim(interaction, this.claimButton, this.rows, this.getButtons());
+        await handleClaim(interaction, this.getButtons());
     }
 
     async coinflip(interaction: ModalSubmitInteraction | ButtonInteraction) {

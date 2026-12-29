@@ -1,6 +1,7 @@
 import { Category } from '@discordx/utilities';
-import { ApplicationCommandOptionType, type CommandInteraction } from 'discord.js';
+import { ApplicationCommandOptionType, type CommandInteraction, MessageFlags } from 'discord.js';
 import { Discord, Slash, SlashOption } from 'discordx';
+import { withdrawBankFunds } from '../../utils/economy/Bank.js';
 import { getOrCreateBalance } from '../../utils/economy/Profile.js';
 import { RagnarokComponent } from '../../utils/Util.js';
 
@@ -20,37 +21,31 @@ export class Withdraw {
             minValue: 10,
             name: 'amount',
             required: true,
-            type: ApplicationCommandOptionType.Number,
+            type: ApplicationCommandOptionType.Integer,
         })
         amount: number,
         interaction: CommandInteraction
     ): Promise<void> {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        if (!Number.isSafeInteger(amount) || amount < 10) {
+            await RagnarokComponent(
+                interaction,
+                'Error',
+                'Withdraw at least 10 whole coins.',
+                true
+            );
+            return;
+        }
         const balance = await getOrCreateBalance(interaction);
-
-        const bankAmount = Number(balance?.Bank ?? 0);
-        if (!bankAmount) {
+        if (!(await withdrawBankFunds(balance.IdJoined!, amount))) {
             await RagnarokComponent(
                 interaction,
                 'Error',
-                'You do not have enough money in your bank for this action.',
+                'There is not enough in your bank. Check your balance in `/economy` and try again.',
                 true
             );
             return;
         }
-
-        if (amount > bankAmount) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                `You only have 💰 \`${bankAmount.toLocaleString('en')}\`. Please try again with a valid amount.`,
-                true
-            );
-            return;
-        }
-
-        balance.Cash = Number(balance.Cash ?? 0) + amount;
-        balance.Bank = bankAmount - amount;
-        await balance.save();
 
         await RagnarokComponent(
             interaction,

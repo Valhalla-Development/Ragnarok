@@ -1,5 +1,15 @@
 import Balance from '../../mongo/Balance.js';
 
+/** Accept plain whole numbers or correctly grouped thousands in modal fields. */
+export function parseCoinAmount(input: string): number | undefined {
+    const value = input.trim();
+    if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(value)) {
+        return;
+    }
+    const amount = Number(value.replaceAll(',', ''));
+    return Number.isSafeInteger(amount) && amount > 0 ? amount : undefined;
+}
+
 class TransferUnavailableError extends Error {}
 
 /** Transfer bank funds together so a failed credit cannot leave a partial debit. */
@@ -8,12 +18,7 @@ export async function transferBankFunds(
     recipientId: string,
     amount: number
 ): Promise<boolean> {
-    if (
-        senderId === recipientId ||
-        !Number.isFinite(amount) ||
-        amount <= 0 ||
-        amount > Number.MAX_SAFE_INTEGER
-    ) {
+    if (senderId === recipientId || !Number.isSafeInteger(amount) || amount <= 0) {
         return false;
     }
 

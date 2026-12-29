@@ -1,17 +1,3 @@
-export interface EcoPrices {
-    Daily: { min: number; max: number };
-    Hourly: { min: number; max: number };
-    Monthly: { min: number; max: number };
-    Weekly: { min: number; max: number };
-}
-
-export interface Claim {
-    Daily?: number;
-    Hourly?: number;
-    Monthly?: number;
-    Weekly?: number;
-}
-
 export interface Items {
     Barley: number;
     CornSeeds: number;

@@ -1,167 +1,57 @@
-import { type ButtonBuilder, type ButtonInteraction, ButtonStyle, MessageFlags } from 'discord.js';
-import { RagnarokComponent } from '../Util.js';
+import type { ButtonInteraction } from 'discord.js';
+import Balance from '../../mongo/Balance.js';
 import { ecoPrices } from './Config.js';
-import { updateHomeContainer } from './Home.js';
+import { type HomeButtons, renderHome } from './Home.js';
 import { getOrCreateBalance } from './Profile.js';
-import { scheduleEconomyViewTimer } from './SessionTimers.js';
-import type { ButtonRows, Claim, EcoPrices } from './Types.js';
 
-/**
- * This method sets the state of a button.
- * @param button - The button to set the state for.
- * @param rows - All button rows to iterate through
- */
-function setButtonState(button: ButtonBuilder, rows: ButtonRows) {
-    // Loop through all buttons in the rows
-    for (const row of rows) {
-        for (const otherButton of row.components) {
-            // If the button is not the provided 'button', set its style to primary and enable it
-            if (otherButton !== button) {
-                otherButton.setStyle(ButtonStyle.Primary);
-                otherButton.setDisabled(false);
-            }
-        }
-    }
+const periods = [
+    ['Hourly', 3_600_000, ecoPrices.claims.hourly],
+    ['Daily', 86_400_000, ecoPrices.claims.daily],
+    ['Weekly', 604_800_000, ecoPrices.claims.weekly],
+    ['Monthly', 2_629_800_000, ecoPrices.claims.monthly],
+] as const;
 
-    // Disable the provided 'button' and set its style to success.
-    button.setDisabled(true);
-    button.setStyle(ButtonStyle.Success);
-}
+type Period = (typeof periods)[number][0];
 
-/**
- * Asynchronously handles the claim button interaction.
- * @param interaction - The ButtonInteraction triggering the claim function.
- * @param claimButton - The claim button instance
- * @param rows - Button rows for state management
- * @param buttons - Button instances from the main Economy class
- */
-export async function handleClaim(
-    interaction: ButtonInteraction,
-    claimButton: ButtonBuilder,
-    rows: ButtonRows,
-    buttons: {
-        baltopButton: ButtonBuilder;
-        depositButton: ButtonBuilder;
-        heistButton: ButtonBuilder;
-        fishButton: ButtonBuilder;
-        farmButton: ButtonBuilder;
-        itemsButton: ButtonBuilder;
-        claimButton: ButtonBuilder;
-        withdrawButton: ButtonBuilder;
-    }
-) {
-    // Set the state of the claim button first
-    setButtonState(claimButton, rows);
-
-    // Fetch user's balance based on their ID and guild ID
+export async function handleClaim(interaction: ButtonInteraction, buttons: HomeButtons) {
+    await interaction.deferUpdate();
     const balance = await getOrCreateBalance(interaction);
-
-    // If balance is not found, show an error message and return
-    if (!balance) {
-        await RagnarokComponent(
+    const now = Date.now();
+    if (balance.ClaimNewUser && now < balance.ClaimNewUser) {
+        await renderHome(
             interaction,
-            'Error',
-            'No economy profile found. Send a message in this server to create one, then rerun your claim.',
-            true
+            buttons,
+            undefined,
+            `Your first rewards unlock <t:${Math.ceil(balance.ClaimNewUser / 1000)}:R>.`
         );
         return;
     }
 
-    // Check if user has new user claim cooldown
-    if (balance.ClaimNewUser) {
-        if (Date.now() > balance.ClaimNewUser) {
-            balance.ClaimNewUser = 0;
-        } else {
-            const nowInSecond = Math.round(balance.ClaimNewUser / 1000);
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                `Your Economy profile is too new! Please wait another <t:${nowInSecond}:R> before using this command.`,
-                true
-            );
-            return;
+    // Match each claimed cooldown as read. A second panel cannot claim it again.
+    const previous: Partial<Record<Period, number | null>> = {};
+    const next: Partial<Record<Period, number>> = {};
+    const rewards: string[] = [];
+    let total = 0;
+    for (const [period, duration, price] of periods) {
+        if ((balance[period] ?? 0) > now) {
+            continue;
         }
+        previous[period] = balance[period] ?? null;
+        next[period] = now + duration;
+        const amount = Math.floor(Math.random() * (price.max - price.min + 1)) + price.min;
+        rewards.push(`${period} +${amount.toLocaleString('en')}`);
+        total += amount;
     }
 
-    // Check and reset other claim cooldowns if necessary
-    const keys: (keyof Claim)[] = ['Hourly', 'Daily', 'Weekly', 'Monthly'];
-
-    for (const key of keys) {
-        if (balance[key] && Date.now() > balance[key]) {
-            balance[key] = 0;
-        }
+    let message = 'No rewards are available yet. Check the timers above.';
+    if (total > 0) {
+        const result = await Balance.updateOne(
+            { IdJoined: balance.IdJoined, ClaimNewUser: balance.ClaimNewUser ?? null, ...previous },
+            { $inc: { Bank: total, Total: total }, $set: { ClaimNewUser: 0, ...next } }
+        );
+        message = result.matchedCount
+            ? `✅ Added 💰 \`${total.toLocaleString('en')}\` to your bank.\n> ${rewards.join(' · ')}`
+            : 'These rewards were already claimed. Check the refreshed timers above.';
     }
-
-    // Check if there is anything to claim
-    const hourlyAt = Number(balance.Hourly ?? 0);
-    const dailyAt = Number(balance.Daily ?? 0);
-    const weeklyAt = Number(balance.Weekly ?? 0);
-    const monthlyAt = Number(balance.Monthly ?? 0);
-    if (Date.now() < Math.min(hourlyAt, dailyAt, weeklyAt, monthlyAt)) {
-        await RagnarokComponent(interaction, 'Error', ' You have nothing to claim!', true);
-        return;
-    }
-
-    // Calculate the total claim price and update balance
-    let fullPrice = 0;
-
-    const periods = ['Hourly', 'Daily', 'Weekly', 'Monthly'];
-    const prices: EcoPrices = {
-        Daily: ecoPrices.claims.daily,
-        Hourly: ecoPrices.claims.hourly,
-        Monthly: ecoPrices.claims.monthly,
-        Weekly: ecoPrices.claims.weekly,
-    };
-
-    for (const period of periods) {
-        if (!balance[period as keyof typeof balance]) {
-            const priceRange = prices[period as keyof EcoPrices];
-            fullPrice +=
-                Math.floor(Math.random() * (priceRange.max - priceRange.min + 1)) + priceRange.min;
-        }
-    }
-
-    const endTime = Date.now();
-
-    balance.Hourly = balance.Hourly ? balance.Hourly : endTime + 3_600_000;
-    balance.Daily = balance.Daily ? balance.Daily : endTime + 86_400_000;
-    balance.Weekly = balance.Weekly ? balance.Weekly : endTime + 604_800_000;
-    balance.Monthly = balance.Monthly ? balance.Monthly : endTime + 2_629_800_000;
-    balance.Bank = Number(balance.Bank ?? 0) + fullPrice;
-    balance.Total = Number(balance.Total ?? 0) + fullPrice;
-
-    await balance.save();
-
-    // Defer the reply to prevent interaction timeout
-    await interaction.deferReply();
-    await interaction.deleteReply();
-
-    // Update home container with success message in treasure vault section
-    const homeContainer = await updateHomeContainer(
-        interaction,
-        buttons,
-        undefined,
-        `✅ \`Claimed all available rewards!\` 💰 \`${fullPrice.toLocaleString('en')}\` \`added to bank\``
-    );
-
-    // If home container is available, update the message
-    if (homeContainer) {
-        await interaction.message.edit({
-            components: [homeContainer],
-            files: [],
-            flags: MessageFlags.IsComponentsV2,
-        });
-    }
-
-    // Remove the message after 5 seconds
-    scheduleEconomyViewTimer(interaction.message.id, 5000, async () => {
-        const updatedHomeContainer = await updateHomeContainer(interaction, buttons);
-        if (updatedHomeContainer) {
-            await interaction.message.edit({
-                components: [updatedHomeContainer],
-                files: [],
-                flags: MessageFlags.IsComponentsV2,
-            });
-        }
-    });
+    await renderHome(interaction, buttons, undefined, message);
 }
