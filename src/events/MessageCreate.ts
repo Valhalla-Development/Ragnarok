@@ -1,4 +1,4 @@
-import type { Message, TextBasedChannel } from 'discord.js';
+import type { Message } from 'discord.js';
 import {
     ButtonBuilder,
     ButtonStyle,
@@ -13,8 +13,7 @@ import {
 } from 'discord.js';
 import type { ArgsOf, Client } from 'discordx';
 import { Discord, On } from 'discordx';
-import urlRegexSafe from 'url-regex-safe';
-import AdsProtection from '../mongo/AdsProtection.js';
+
 import Dad from '../mongo/Dad.js';
 import Honeypot from '../mongo/Honeypot.js';
 import Rock from '../mongo/Rock.js';
@@ -25,8 +24,14 @@ import {
     isAIEnabled,
     runAIChat,
 } from '../utils/ai/Index.js';
+import { log } from '../utils/Console.js';
 import { editHoneypotWarningMessage, resolveHoneypotMode } from '../utils/Honeypot.js';
-import { deletableCheck, messageDelete, RagnarokContainer, updateLevel } from '../utils/Util.js';
+import {
+    blockAdvertisement,
+    canShareAcrossChannels,
+    containsLink,
+} from '../utils/MessagePolicy.js';
+import { updateLevel } from '../utils/Util.js';
 
 const dadCooldown = new Set<string>();
 const dadCooldownSeconds = 10;
@@ -54,12 +59,23 @@ export class MessageCreate {
          */
         async function honeypot(): Promise<boolean> {
             const honeypotData = await Honeypot.findOne({ GuildId: message.guild?.id });
-            if (!honeypotData?.ChannelId || honeypotData.ChannelId !== message.channel.id) {
+            if (!honeypotData?.WarningMessageId || honeypotData.ChannelId !== message.channel.id) {
                 return false;
             }
 
             const { member, guild } = message;
             if (!(member && guild) || member.id === guild.ownerId || !member.bannable) {
+                return true;
+            }
+
+            // A deleted warning must never leave a silent trap, including after downtime.
+            const warning = await message.channel.messages
+                .fetch({ message: honeypotData.WarningMessageId, force: true })
+                .catch(() => null);
+            if (!warning || warning.author.id !== client.user?.id) {
+                log.warn(
+                    `Honeypot warning unavailable in channel ${message.channel.id}. Skipping action.`
+                );
                 return true;
             }
 
@@ -82,9 +98,13 @@ export class MessageCreate {
                         'Honeypot softban: reverse ban after purge'
                     );
                 }
-            } catch {
+            } catch (error) {
                 // Ban failed (role hierarchy or missing Ban Members permission), or the
                 // softban unban failed after a successful ban.
+                log.error(
+                    actionTaken ? 'Honeypot softban reversal failed' : 'Honeypot ban failed',
+                    error
+                );
             }
 
             if (!actionTaken) {
@@ -92,7 +112,7 @@ export class MessageCreate {
             }
 
             const updated = await Honeypot.findOneAndUpdate(
-                { GuildId: guild.id },
+                { GuildId: guild.id, WarningMessageId: warning.id },
                 { $inc: { ActionCount: 1 } },
                 { returnDocument: 'after' }
             ).catch(() => null);
@@ -111,188 +131,130 @@ export class MessageCreate {
             return;
         }
 
-        /**
-         * Function for protecting against ads and unwanted links in a text-based channel.
-         * @remarks This function checks if the AdsProtection feature is enabled in the guild and takes actions accordingly.
-         */
-        async function adsProtection() {
-            const adsProt = await AdsProtection.findOne({ GuildId: message.guild?.id });
-
-            // Check if AdsProtection is enabled in the guild
-            if (adsProt) {
-                // Check if the bot has the MANAGE_MESSAGES permission
-                if (
-                    !message.member?.guild.members.me?.permissions.has(
-                        PermissionsBitField.Flags.ManageMessages
-                    )
-                ) {
-                    // Bot doesn't have MANAGE_MESSAGES permission, disable Ad Protection
-                    const errorContainer = RagnarokContainer(
-                        `${client.user?.username} - Ads Protection`,
-                        '**Error:** I lack the `Manage Messages` permission required for Ads Protection. This feature has been disabled.'
-                    );
-
-                    message.channel
-                        .send({ components: [errorContainer], flags: MessageFlags.IsComponentsV2 })
-                        .then((m) => deletableCheck(m, 0));
-                    await AdsProtection.deleteOne({ GuildId: message.guild?.id });
-                    return;
-                }
-
-                // Check if the user has MANAGE_MESSAGES permission
-                if (
-                    !message.member.permissions.has(PermissionsBitField.Flags.ManageMessages) &&
-                    urlRegexSafe({ strict: false }).test(message.content.toLowerCase()) &&
-                    message.member.guild.members.me.permissions.has(
-                        PermissionsBitField.Flags.ManageMessages
-                    )
-                ) {
-                    await messageDelete(message, 0);
-                    message.channel
-                        .send(
-                            `**Link detected:** Your message has been deleted, ${message.author}.`
-                        )
-                        .then((msg) => {
-                            deletableCheck(msg, 5000);
-                        });
-                }
-            }
+        if (await blockAdvertisement(message)) {
+            return;
         }
-        await adsProtection();
 
-        /**
-         * Asynchronously extracts and handles links to Discord messages in a text message.
-         */
+        /** Only copy content into a channel where it is safe for the entire audience. */
         async function linkTag() {
-            const discordRegex =
-                /https?:\/\/(?:ptb\.)?(?:canary\.)?(discordapp|discord)\.com\/channels\/(\d{1,19})\/(\d{1,19})\/(\d{1,19})/;
-
-            const exec = discordRegex.exec(message.content);
-
-            if (exec && message.guild?.id === exec[2]) {
-                const [, , guildID, channelID, messageID] = exec;
-
-                const findGuild = client.guilds.cache.get(guildID as string);
-                if (!findGuild) {
-                    return;
-                }
-                const findChannel = findGuild.channels.cache.get(
-                    channelID as string
-                ) as TextBasedChannel;
-                if (!findChannel) {
-                    return;
-                }
-                const validExtensions = ['gif', 'png', 'jpeg', 'jpg'];
-
-                const messagePromises = [
-                    findChannel.messages.fetch({ message: messageID as string }),
-                    findChannel.messages.fetch({ cache: false, message: messageID as string }),
-                ];
-                const settledPromises = await Promise.allSettled(messagePromises);
-                const resolvedPromise = settledPromises.find(
-                    (result) => result.status === 'fulfilled'
-                ) as PromiseFulfilledResult<Message | undefined>;
-
-                if (resolvedPromise) {
-                    const res = resolvedPromise.value;
-
-                    if (res) {
-                        const user = client.users.cache.get(res.author.id);
-                        const authorAvatar =
-                            user?.displayAvatarURL({ extension: 'png' }) ||
-                            message.author.displayAvatarURL({ extension: 'png' });
-
-                        const imageAttachment = res.attachments.find((attachment) => {
-                            const contentType = attachment.contentType?.toLowerCase() ?? '';
-                            if (contentType.startsWith('image/')) {
-                                return true;
-                            }
-
-                            if (typeof attachment.width === 'number' && attachment.width > 0) {
-                                return true;
-                            }
-
-                            const normalizedUrl = attachment.url.toLowerCase().split('?')[0] ?? '';
-                            const fileExtension = normalizedUrl.slice(
-                                normalizedUrl.lastIndexOf('.') + 1
-                            );
-                            return validExtensions.includes(fileExtension);
-                        });
-                        const normalizedText = res.content.trim();
-                        const hasTextContent = normalizedText.length > 0;
-                        const clippedText = hasTextContent
-                            ? normalizedText.slice(0, 900)
-                            : imageAttachment
-                              ? '[Image attachment]'
-                              : '[No text content]';
-                        const quotedBlock = clippedText
-                            .split('\n')
-                            .map((line) => `> ${line || ' '}`)
-                            .join('\n');
-                        const quoteLines = [
-                            '### 💬 Message Quote',
-                            `**Author:** <@${res.author.id}>`,
-                            `**Quoted by:** <@${message.author.id}>`,
-                            '',
-                            quotedBlock,
-                        ];
-                        let imageUrl: string | null = null;
-
-                        if (imageAttachment) {
-                            imageUrl = imageAttachment.url;
-                        }
-
-                        const summarySection = new SectionBuilder()
-                            .addTextDisplayComponents(
-                                new TextDisplayBuilder().setContent(quoteLines.join('\n'))
-                            )
-                            .setThumbnailAccessory(new ThumbnailBuilder().setURL(authorAvatar));
-
-                        const container = new ContainerBuilder()
-                            .addSectionComponents(summarySection)
-                            .addActionRowComponents((row) =>
-                                row.addComponents(
-                                    new ButtonBuilder()
-                                        .setStyle(ButtonStyle.Link)
-                                        .setURL(exec[0]!)
-                                        .setLabel('Jump to Message')
-                                        .setEmoji('🔗')
-                                )
-                            );
-                        if (imageUrl) {
-                            container.addMediaGalleryComponents(
-                                new MediaGalleryBuilder().addItems((item) => item.setURL(imageUrl!))
-                            );
-                        }
-                        message.channel.send({
-                            allowedMentions: { parse: [] },
-                            components: [container],
-                            flags: MessageFlags.IsComponentsV2,
-                        });
-                    }
-                }
+            const match =
+                /https?:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/channels\/(\d{1,20})\/(\d{1,20})\/(\d{1,20})\b/.exec(
+                    message.content
+                );
+            if (!(match && message.guild) || match[1] !== message.guild.id || !message.member) {
+                return;
             }
+            const [, , channelId, messageId] = match;
+            const source = channelId ? message.guild.channels.cache.get(channelId) : undefined;
+            if (
+                !(
+                    source?.isTextBased() &&
+                    messageId &&
+                    source
+                        .permissionsFor(message.member)
+                        .has([
+                            PermissionsBitField.Flags.ViewChannel,
+                            PermissionsBitField.Flags.ReadMessageHistory,
+                        ])
+                ) ||
+                (source.id !== message.channelId && !canShareAcrossChannels(source))
+            ) {
+                return;
+            }
+
+            const res = await source.messages
+                .fetch({ message: messageId, cache: false, force: true })
+                .catch(() => null);
+            if (!res) {
+                return;
+            }
+            const authorAvatar = res.author.displayAvatarURL({ extension: 'png' });
+            const validExtensions = ['gif', 'png', 'jpeg', 'jpg', 'webp'];
+            const imageAttachment = res.attachments.find((attachment) => {
+                const contentType = attachment.contentType?.toLowerCase() ?? '';
+                if (contentType.startsWith('image/')) {
+                    return true;
+                }
+
+                if (typeof attachment.width === 'number' && attachment.width > 0) {
+                    return true;
+                }
+
+                const normalizedUrl = attachment.url.toLowerCase().split('?')[0] ?? '';
+                const fileExtension = normalizedUrl.slice(normalizedUrl.lastIndexOf('.') + 1);
+                return validExtensions.includes(fileExtension);
+            });
+            const normalizedText = res.content.trim();
+            const hasTextContent = normalizedText.length > 0;
+            const clippedText = hasTextContent
+                ? normalizedText.slice(0, 900)
+                : imageAttachment
+                  ? '[Image attachment]'
+                  : '[No text content]';
+            const quotedBlock = clippedText
+                .split('\n')
+                .map((line) => `> ${line || ' '}`)
+                .join('\n');
+            const quoteLines = [
+                '### 💬 Message Quote',
+                `**Author:** <@${res.author.id}>`,
+                `**Quoted by:** <@${message.author.id}>`,
+                '',
+                quotedBlock,
+            ];
+            let imageUrl: string | null = null;
+
+            if (imageAttachment) {
+                imageUrl = imageAttachment.url;
+            }
+
+            const summarySection = new SectionBuilder()
+                .addTextDisplayComponents(
+                    new TextDisplayBuilder().setContent(quoteLines.join('\n'))
+                )
+                .setThumbnailAccessory(new ThumbnailBuilder().setURL(authorAvatar));
+
+            const container = new ContainerBuilder()
+                .addSectionComponents(summarySection)
+                .addActionRowComponents((row) =>
+                    row.addComponents(
+                        new ButtonBuilder()
+                            .setStyle(ButtonStyle.Link)
+                            .setURL(match[0])
+                            .setLabel('Jump to Message')
+                            .setEmoji('🔗')
+                    )
+                );
+            if (imageUrl) {
+                container.addMediaGalleryComponents(
+                    new MediaGalleryBuilder().addItems((item) => item.setURL(imageUrl!))
+                );
+            }
+            await message.channel
+                .send({
+                    allowedMentions: { parse: [] },
+                    components: [container],
+                    flags: MessageFlags.IsComponentsV2,
+                })
+                .catch((error) => log.warn('Could not send message preview', error));
         }
         await linkTag();
 
         async function dadBot() {
-            const dadData = await Dad.findOne({ GuildId: message.guild?.id });
-            if (!dadData || dadCooldown.has(message.author.id)) {
-                return;
-            }
-
             const messageContent = message.content.toLowerCase().trim();
             if (!(messageContent.startsWith('im ') || messageContent.startsWith("i'm "))) {
                 return;
             }
-
+            const key = `${message.guildId}:${message.author.id}`;
+            if (!(await Dad.exists({ GuildId: message.guildId })) || dadCooldown.has(key)) {
+                return;
+            }
             const content = messageContent.split(' ').slice(1).join(' ');
-
-            dadCooldown.add(message.author.id);
-            setTimeout(() => dadCooldown.delete(message.author.id), dadCooldownSeconds * 1000);
+            dadCooldown.add(key);
+            setTimeout(() => dadCooldown.delete(key), dadCooldownSeconds * 1000).unref();
 
             switch (true) {
-                case urlRegexSafe({ strict: false }).test(messageContent):
+                case containsLink(messageContent):
                     await message.reply({ files: ['./assets/fun/dadNo.png'] });
                     break;
                 case messageContent.startsWith('im dad') || messageContent.startsWith("i'm dad"):
@@ -302,23 +264,26 @@ export class MessageCreate {
                     await message.reply({ content: '<:pepebruh:987742251297931274>' });
                     break;
                 default:
-                    await message.reply({ content: `Hi ${content}, I'm Dad!` });
+                    await message.reply({
+                        allowedMentions: { parse: [], repliedUser: false },
+                        content: `Hi ${content.slice(0, 1980)}, I'm Dad!`,
+                    });
             }
         }
         await dadBot();
 
         async function rockBot() {
-            const rockData = await Rock.findOne({ GuildId: message.guild?.id });
-            if (rockData?.Status === false || rockCooldown.has(message.author.id)) {
-                return;
-            }
-            const content = message.content.toLowerCase().trim();
             const rockPhrase = /i\s*don'?t\s+like\s+this\s+rock/i;
-            if (!rockPhrase.test(content)) {
+            const key = `${message.guildId}:${message.author.id}`;
+            if (!rockPhrase.test(message.content) || rockCooldown.has(key)) {
                 return;
             }
-            rockCooldown.add(message.author.id);
-            setTimeout(() => rockCooldown.delete(message.author.id), rockCooldownSeconds * 1000);
+            const rockData = await Rock.findOne({ GuildId: message.guildId });
+            if (rockData?.Status === false || rockCooldown.has(key)) {
+                return;
+            }
+            rockCooldown.add(key);
+            setTimeout(() => rockCooldown.delete(key), rockCooldownSeconds * 1000).unref();
             await message.reply({ files: ['./assets/fun/sensitive.mov'] });
         }
         await rockBot();

@@ -1,15 +1,14 @@
 import { ChannelType, Events, MessageFlags, PermissionsBitField } from 'discord.js';
-import type { ArgsOf, Client } from 'discordx';
+import type { ArgsOf } from 'discordx';
 import { Discord, On } from 'discordx';
-import urlRegexSafe from 'url-regex-safe';
-import AdsProtection from '../mongo/AdsProtection.js';
 import Logging from '../mongo/Logging.js';
-import { deletableCheck, messageDelete, RagnarokContainer } from '../utils/Util.js';
+import { blockAdvertisement } from '../utils/MessagePolicy.js';
+import { RagnarokContainer } from '../utils/Util.js';
 
 @Discord()
 export class MessageUpdate {
     @On({ event: Events.MessageUpdate })
-    async onMessageUpdate([oldMessage, newMessage]: ArgsOf<'messageUpdate'>, client: Client) {
+    async onMessageUpdate([oldMessage, newMessage]: ArgsOf<'messageUpdate'>) {
         if (!newMessage.guild || newMessage.author?.bot) {
             return;
         }
@@ -18,46 +17,8 @@ export class MessageUpdate {
             return;
         }
 
-        // Ads protection for edited messages (matches OG behavior).
-        const adsProt = await AdsProtection.findOne({ GuildId: newMessage.guild.id });
-        if (adsProt?.Status) {
-            const botHasManageMessages = newMessage.guild.members.me?.permissions.has(
-                PermissionsBitField.Flags.ManageMessages
-            );
-
-            if (!botHasManageMessages) {
-                const errorContainer = RagnarokContainer(
-                    `${client.user?.username} - Ads Protection`,
-                    '**Error:** I lack the `Manage Messages` permission required for Ads Protection. This feature has been disabled.'
-                );
-
-                await newMessage.channel
-                    .send({
-                        allowedMentions: { parse: [] },
-                        components: [errorContainer],
-                        flags: MessageFlags.IsComponentsV2,
-                    })
-                    .then((m) => deletableCheck(m, 0));
-                await AdsProtection.deleteOne({ GuildId: newMessage.guild.id });
-                return;
-            }
-
-            const memberHasManageMessages = newMessage.member?.permissions.has(
-                PermissionsBitField.Flags.ManageMessages
-            );
-            const hasLink = urlRegexSafe({ strict: false }).test(
-                (newMessage.content ?? '').toLowerCase()
-            );
-
-            if (memberHasManageMessages !== true && hasLink) {
-                await messageDelete(newMessage, 0);
-                await newMessage.channel
-                    .send(
-                        `**Link detected:** Your edited message has been deleted, ${newMessage.author}.`
-                    )
-                    .then((msg) => deletableCheck(msg, 5000));
-            }
-        }
+        // Apply the same link policy to edits before logging them.
+        await blockAdvertisement(newMessage);
 
         // Logging for message edits.
         const logging = await Logging.findOne({ GuildId: newMessage.guild.id });
@@ -65,7 +26,7 @@ export class MessageUpdate {
             return;
         }
 
-        if (!oldMessage.content) {
+        if (!(oldMessage.content && newMessage.author)) {
             return;
         }
 

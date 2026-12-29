@@ -14,6 +14,7 @@ import {
 import type { ArgsOf } from 'discordx';
 import { Discord, On } from 'discordx';
 import { log } from '../utils/Console.js';
+import { canShareAcrossChannels } from '../utils/MessagePolicy.js';
 import {
     findStarboardEntry,
     getEffectiveStarCount,
@@ -62,6 +63,7 @@ export class MessageReactionAdd {
     ): Promise<void> {
         const updatedComponents = updateStarMetaComponents(message, starCount, sourceMessageId);
         await message.edit({
+            allowedMentions: { parse: [] },
             components: updatedComponents,
             flags: MessageFlags.IsComponentsV2,
         });
@@ -145,7 +147,13 @@ export class MessageReactionAdd {
             return;
         }
         const isStarboardMessage = message.channelId === starChannel.id;
-        if (message.author.bot && !isStarboardMessage) {
+        if (
+            isStarboardMessage
+                ? message.author.id !== message.client.user.id
+                : message.author.bot ||
+                  message.channel.isDMBased() ||
+                  !canShareAcrossChannels(message.channel)
+        ) {
             return;
         }
 

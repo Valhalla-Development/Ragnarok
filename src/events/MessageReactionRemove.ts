@@ -36,7 +36,9 @@ export class MessageReactionRemove {
             return;
         }
         const isStarboardMessage = message.channelId === starChannel.id;
-        if (message.author.bot && !isStarboardMessage) {
+        if (
+            isStarboardMessage ? message.author.id !== message.client.user.id : message.author.bot
+        ) {
             return;
         }
 
@@ -62,6 +64,7 @@ export class MessageReactionRemove {
                 parsed.sourceMessageId
             );
             await message.edit({
+                allowedMentions: { parse: [] },
                 components: updatedComponents,
                 flags: MessageFlags.IsComponentsV2,
             });
@@ -86,6 +89,7 @@ export class MessageReactionRemove {
             message.id
         );
         await existingStarboardMessage.edit({
+            allowedMentions: { parse: [] },
             components: updatedComponents,
             flags: MessageFlags.IsComponentsV2,
         });

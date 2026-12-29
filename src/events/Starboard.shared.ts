@@ -162,7 +162,6 @@ export async function getStarboardChannel(message: Message): Promise<GuildTextBa
         (await guild.channels.fetch(config.ChannelId));
 
     if (!channel) {
-        await StarBoard.deleteOne({ GuildId: guild.id });
         return null;
     }
 
@@ -172,11 +171,17 @@ export async function getStarboardChannel(message: Message): Promise<GuildTextBa
         channel.type !== ChannelType.PrivateThread &&
         channel.type !== ChannelType.AnnouncementThread
     ) {
-        await StarBoard.deleteOne({ GuildId: guild.id });
         return null;
     }
 
-    if (!channel.permissionsFor(guild.members.me!).has('SendMessages')) {
+    if (
+        !(
+            guild.members.me &&
+            channel
+                .permissionsFor(guild.members.me)
+                .has(channel.isThread() ? 'SendMessagesInThreads' : 'SendMessages')
+        )
+    ) {
         return null;
     }
 
@@ -272,6 +277,9 @@ export async function findStarboardEntry(
 ): Promise<Message | null> {
     const fetched = await starChannel.messages.fetch({ limit: 100 });
     const found = fetched.find((m) => {
+        if (m.author.id !== starChannel.client.user.id) {
+            return false;
+        }
         const parsed = parseStarMessageMeta(m);
         return parsed?.sourceMessageId === sourceMessageId;
     });

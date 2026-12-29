@@ -1,9 +1,8 @@
 import { CronJob } from 'cron';
-import { ChannelType, Events, OAuth2Scopes, PermissionsBitField, version } from 'discord.js';
+import { Events, OAuth2Scopes, PermissionsBitField, version } from 'discord.js';
 import { type Client, Discord, Once } from 'discordx';
 import si from 'systeminformation';
 import { version as botVersion } from '../../package.json' with { type: 'json' };
-import StarBoard from '../mongo/StarBoard.js';
 import { runBirthdayAnnouncements } from '../utils/Birthday.js';
 import { log } from '../utils/Console.js';
 import { updateStatus } from '../utils/Util.js';
@@ -88,38 +87,6 @@ export class ClientReady {
 
         // Set activity
         updateStatus(client);
-
-        // On guilds with Starboard enabled, fetch the channel and the last 10 messages in the channel
-        const starboards = await StarBoard.find();
-
-        await Promise.all(
-            starboards.map(async (starboard) => {
-                if (!(starboard.GuildId && starboard.ChannelId)) {
-                    return;
-                }
-
-                try {
-                    const guild = await client.guilds.fetch(starboard.GuildId);
-                    const channel = await guild.channels
-                        .fetch(starboard.ChannelId)
-                        .catch(() => null);
-                    if (!channel || channel.type !== ChannelType.GuildText) {
-                        await StarBoard.deleteOne({ GuildId: starboard.GuildId });
-                        return;
-                    }
-
-                    await channel.messages.fetch({ limit: 10 });
-                } catch (error) {
-                    // If the bot is no longer in the guild (stale DB row), delete config and move on.
-                    const err = error as { code?: number; message?: string };
-                    if (err.code === 10_004 || err.message?.includes('Unknown Guild')) {
-                        await StarBoard.deleteOne({ GuildId: starboard.GuildId });
-                        return;
-                    }
-                    log.error('Starboard warmup failed', error);
-                }
-            })
-        );
 
         // Revisit failed sends and catch birthdays missed while the bot was offline.
         const birthdayCron = new CronJob('0 */5 * * * *', async () => {
