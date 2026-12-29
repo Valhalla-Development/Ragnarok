@@ -8,7 +8,7 @@ const fetcherRequire = createRequire(require.resolve('reddit-image-fetcher'));
 
 test('Reddit image fetcher resolves the maintained Axios version', () => {
     expect(fetcherRequire('axios/package.json').version).toBe(axios.VERSION);
-    expect(axios.VERSION).toBe('1.20.0');
+    expect(axios.VERSION).toBe('1.23.0');
 });
 
 test('Reddit image fetcher formats responses with current Axios', async () => {
