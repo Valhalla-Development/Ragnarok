@@ -5,7 +5,7 @@ import type {
     StringSelectMenuInteraction,
     UserSelectMenuInteraction,
 } from 'discord.js';
-import type { HydratedDocument } from 'mongoose';
+import type { ClientSession, HydratedDocument } from 'mongoose';
 import Balance, { type BalanceInterface } from '../../mongo/Balance.js';
 import { ecoPrices } from './Config.js';
 
@@ -25,7 +25,8 @@ type AnyInteraction =
 export async function getOrCreateBalance(
     interaction: AnyInteraction,
     userId = interaction.user.id,
-    guildId = interaction.guild!.id
+    guildId = interaction.guild!.id,
+    session?: ClientSession
 ): Promise<BalanceDoc> {
     const idJoined = `${userId}-${guildId}`;
 
@@ -44,6 +45,7 @@ export async function getOrCreateBalance(
         },
         {
             returnDocument: 'after',
+            session,
             setDefaultsOnInsert: true,
             upsert: true,
         }

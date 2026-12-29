@@ -21,7 +21,7 @@ import {
     Slash,
 } from 'discordx';
 import { Economy } from '../../utils/Economy.js';
-import { getOrCreateBalance } from '../../utils/economy/Profile.js';
+import { attemptHeist } from '../../utils/economy/Heist.js';
 import { clearEconomyViewTimer } from '../../utils/economy/SessionTimers.js';
 import { RagnarokComponent } from '../../utils/Util.js';
 
@@ -251,8 +251,6 @@ export class EconomyCommand {
             return;
         }
 
-        const economyInstance = instance;
-
         const showHeistResult = async (statusLabel: string, statusMessage: string) => {
             const resultContainer = new ContainerBuilder()
                 .addTextDisplayComponents(
@@ -267,16 +265,13 @@ export class EconomyCommand {
                 )
                 .addActionRowComponents((row) =>
                     row.addComponents(
-                        ButtonBuilder.from(economyInstance.homeButton.toJSON())
+                        ButtonBuilder.from(instance.homeButton.toJSON())
                             .setDisabled(false)
                             .setStyle(ButtonStyle.Primary)
                     )
                 );
 
-            await interaction.deferReply();
-            await interaction.deleteReply();
-
-            await interaction.message.edit({
+            await interaction.editReply({
                 components: [resultContainer],
                 files: [],
                 flags: MessageFlags.IsComponentsV2,
@@ -309,56 +304,13 @@ export class EconomyCommand {
             return;
         }
 
-        // Heist mechanics
-        const authorBalance = await getOrCreateBalance(interaction);
-        const targetBalance = await getOrCreateBalance(
-            interaction,
-            selectedUser.id,
-            interaction.guild!.id
-        );
-
-        if (!authorBalance) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'You do not have an economy profile yet. Start chatting to create one.',
-                true
-            );
+        await interaction.deferUpdate();
+        const result = await attemptHeist(interaction, selectedUser);
+        if (!result.ok) {
+            await interaction.followUp({ content: result.message, flags: MessageFlags.Ephemeral });
             return;
         }
 
-        if (!targetBalance) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                `${selectedUser} does not have an economy account. They will get one automatically when they speak.`,
-                true
-            );
-            return;
-        }
-
-        const now = Date.now();
-        if (authorBalance.StealCool && now < authorBalance.StealCool) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                `Please wait <t:${Math.round(authorBalance.StealCool / 1000)}:R> before attempting another heist.`,
-                true
-            );
-            return;
-        }
-
-        if (Number(targetBalance.Cash ?? 0) < 10) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'The targeted user does not have enough cash to steal!',
-                true
-            );
-            return;
-        }
-
-        const successChance = Math.random() < 0.75;
         const successMessages = [
             `You held ${selectedUser} at gun-point and stole 💰`,
             `You stabbed ${selectedUser} and took 💰`,
@@ -376,28 +328,8 @@ export class EconomyCommand {
             `You slipped up and ${selectedUser} nabbed 💰 from you`,
         ];
 
-        if (successChance) {
-            const targetCash = Number(targetBalance.Cash ?? 0);
-            const maxPerc = (targetCash * 85) / 100;
-            const minPerc = (targetCash * 35) / 100;
-            const stealAmount =
-                Math.floor(Math.random() * (maxPerc - minPerc + 1)) + Math.floor(minPerc);
-
-            targetBalance.Cash = targetCash - stealAmount;
-            targetBalance.Total = Number(targetBalance.Total ?? 0) - stealAmount;
-
-            const hasAutoDeposit = Boolean(authorBalance.Boosts?.AutoDeposit);
-            if (hasAutoDeposit) {
-                authorBalance.Bank = Number(authorBalance.Bank ?? 0) + stealAmount;
-            } else {
-                authorBalance.Cash = Number(authorBalance.Cash ?? 0) + stealAmount;
-            }
-            authorBalance.Total = Number(authorBalance.Total ?? 0) + stealAmount;
-            authorBalance.StealCool = now + 120_000; // 2 minutes
-
-            await targetBalance.save();
-            await authorBalance.save();
-
+        if (result.won) {
+            const { amount: stealAmount, autoDeposit: hasAutoDeposit } = result;
             const msg =
                 successMessages[Math.floor(Math.random() * successMessages.length)] +
                 ` \`${stealAmount.toLocaleString('en')}\`.` +
@@ -405,32 +337,12 @@ export class EconomyCommand {
 
             await showHeistResult('Heist Victory', `✅ ${msg}`);
         } else {
-            const bank = authorBalance.Bank ?? 0;
-            const maxPerc = (bank * 10) / 100;
-            const minPerc = (bank * 5) / 100;
-            const lossAmount =
-                bank > 0
-                    ? Math.max(
-                          0,
-                          Math.floor(Math.random() * (maxPerc - minPerc + 1)) + Math.floor(minPerc)
-                      )
-                    : 0;
-
-            targetBalance.Bank = Number(targetBalance.Bank ?? 0) + lossAmount;
-            targetBalance.Total = Number(targetBalance.Total ?? 0) + lossAmount;
-
-            authorBalance.Bank = bank - lossAmount;
-            authorBalance.Total = Number(authorBalance.Total ?? 0) - lossAmount;
-            authorBalance.StealCool = now + 240_000; // 4 minutes
-
-            await targetBalance.save();
-            await authorBalance.save();
-
+            const lossAmount = result.amount;
             const msg =
-                failMessages[Math.floor(Math.random() * failMessages.length)] +
-                (lossAmount > 0
-                    ? ` \`${lossAmount.toLocaleString('en')}\`.`
-                    : ' but you had no funds to lose.');
+                lossAmount > 0
+                    ? failMessages[Math.floor(Math.random() * failMessages.length)] +
+                      ` \`${lossAmount.toLocaleString('en')}\`.`
+                    : 'Your target escaped. You lost no coins.';
 
             await showHeistResult('Heist Defeat', `❌ ${msg}`);
         }
