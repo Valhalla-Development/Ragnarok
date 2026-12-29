@@ -5,7 +5,7 @@ import { model, Schema } from 'mongoose';
  */
 const Birthdays = new Schema({
     AnnouncementAttempts: { default: {}, type: Schema.Types.Mixed },
-    Date: { default: null, type: String },
+    Date: { default: null, index: true, type: String },
     LastRun: { default: {}, type: Schema.Types.Mixed },
     UserId: { type: String, unique: true },
 });

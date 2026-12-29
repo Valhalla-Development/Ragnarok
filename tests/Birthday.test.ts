@@ -3,7 +3,7 @@ import { ChannelType, DiscordAPIError } from 'discord.js';
 import moment from 'moment';
 import BirthdayConfig from '../src/mongo/BirthdayConfig.js';
 import Birthdays from '../src/mongo/Birthdays.js';
-import { runBirthdayAnnouncements } from '../src/utils/Birthday.js';
+import { birthdayCountdown, nextBirthday, runBirthdayAnnouncements } from '../src/utils/Birthday.js';
 import { log } from '../src/utils/Console.js';
 
 afterEach(() => mock.restore());
@@ -11,15 +11,20 @@ afterEach(() => mock.restore());
 function setup(error?: Error, claimed = true) {
     spyOn(log, 'info').mockImplementation(() => {});
     spyOn(log, 'error').mockImplementation(() => {});
-    spyOn(Birthdays, 'find').mockResolvedValue([{ _id: 'birthday', UserId: 'user', Date: moment().format('MM/DD') }]);
-    spyOn(BirthdayConfig, 'find').mockResolvedValue([{ GuildId: 'guild', ChannelId: 'channel' }]);
+    const birthday = { _id: 'birthday', UserId: 'user', Date: moment().format('MM/DD') };
+    const find = spyOn(Birthdays, 'find').mockReturnValue({ lean: async () => [birthday] });
+    const configs = spyOn(BirthdayConfig, 'find').mockReturnValue({ lean: async () => [{ GuildId: 'guild', ChannelId: 'channel' }] });
     const claim = spyOn(Birthdays, 'findOneAndUpdate').mockResolvedValue(claimed ? {} : null);
     const release = spyOn(Birthdays, 'updateOne').mockResolvedValue({ matchedCount: 1 });
     const send = error ? mock(async () => { throw error; }) : mock(async () => {});
     const channel = { id: 'channel', type: ChannelType.GuildText, send };
-    const guild = { channels: { fetch: async () => channel }, members: { fetch: async () => ({ id: 'user' }) } };
+    const guild = {
+        memberCount: 2,
+        channels: { fetch: mock(async () => channel) },
+        members: { cache: new Map(), fetch: mock(async () => new Map([['user', {}]])) },
+    };
     const client = { guilds: { cache: new Map([['guild', guild]]) } };
-    return { client, claim, release, send };
+    return { client, claim, release, send, find, configs, guild, birthday };
 }
 
 test('successful sends retain their atomic claim', async () => {
@@ -55,4 +60,65 @@ test('already claimed or exhausted announcements are not sent', async () => {
     expect(await runBirthdayAnnouncements(client)).toEqual({ claimed: 0, sent: 0 });
     expect(send).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
+});
+
+test('empty indexed date lookup skips server configuration and Discord work', async () => {
+    const { client, find, configs, guild } = setup();
+    find.mockReturnValue({ lean: async () => [] });
+    expect(await runBirthdayAnnouncements(client)).toEqual({ claimed: 0, sent: 0 });
+    const today = moment();
+    const filter = find.mock.calls[0][0].Date;
+    expect(filter.test(today.format('MM/DD'))).toBe(true);
+    expect(filter.test(today.format('MM/DD/YYYY'))).toBe(true);
+    expect(filter.test(today.add(1, 'day').format('MM/DD'))).toBe(false);
+    expect(configs).not.toHaveBeenCalled();
+    expect(guild.channels.fetch).not.toHaveBeenCalled();
+});
+
+test('current, legacy, and exhausted announcement markers skip all Discord lookups', async () => {
+    const { client, find, guild, claim, birthday } = setup();
+    const attempt = { Date: moment().format('YYYY-MM-DD'), Count: 3 };
+    const sent = { guild: moment().unix() };
+    find.mockReturnValue({ lean: async () => [
+        { ...birthday, LastRun: sent },
+        { ...birthday, LastRun: [sent] },
+        { ...birthday, AnnouncementAttempts: { guild: attempt } },
+    ] });
+    await runBirthdayAnnouncements(client);
+    expect(guild.members.fetch).not.toHaveBeenCalled();
+    expect(guild.channels.fetch).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
+});
+
+test('cron resolves uncached users in one batch, only claiming current server members', async () => {
+    const { client, find, configs, guild, claim, birthday } = setup();
+    find.mockReturnValue({ lean: async () => [birthday, { ...birthday, UserId: 'unrelated' }] });
+    await runBirthdayAnnouncements(client);
+    expect(configs.mock.calls[0][0].GuildId).toEqual({ $in: ['guild'] });
+    expect(guild.members.fetch).toHaveBeenCalledWith({ user: ['user', 'unrelated'] });
+    expect(guild.members.fetch).toHaveBeenCalledTimes(1);
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(claim.mock.calls[0][0].Date).toBe(birthday.Date);
+});
+
+test('calendar counts today all day and handles year rollover, leap days and invalid dates', () => {
+    const now = moment('2027-12-31T23:59:59');
+    expect(birthdayCountdown(nextBirthday('12/31/1992', now), now)).toContain('today');
+    expect(birthdayCountdown(nextBirthday('01/01', now), now)).toBe('tomorrow');
+    expect(nextBirthday('02/29', now)?.format('YYYY-MM-DD')).toBe('2028-02-29');
+    expect(nextBirthday('02/29/2023', now)).toBeNull();
+    expect(nextBirthday('04/31', now)).toBeNull();
+});
+
+test('cron caches only confirmed nonmembers and notices a later join immediately', async () => {
+    const { client, guild, send } = setup();
+    guild.members.fetch.mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(new Map());
+    await runBirthdayAnnouncements(client);
+    await runBirthdayAnnouncements(client);
+    await runBirthdayAnnouncements(client);
+    expect(guild.members.fetch).toHaveBeenCalledTimes(2);
+    expect(send).not.toHaveBeenCalled();
+    guild.members.cache.set('user', {});
+    await runBirthdayAnnouncements(client);
+    expect(send).toHaveBeenCalledTimes(1);
 });

@@ -4,14 +4,21 @@ import {
     type CommandInteraction,
     ContainerBuilder,
     type GuildMember,
+    MessageFlags,
     SeparatorSpacingSize,
     TextDisplayBuilder,
+    type User,
 } from 'discord.js';
 import { Discord, Slash, SlashOption } from 'discordx';
 import moment from 'moment';
-import ms from 'ms';
-import BirthdayConfig from '../../mongo/BirthdayConfig.js';
 import Birthdays from '../../mongo/Birthdays.js';
+import {
+    birthdayCountdown,
+    birthdaysDisabled,
+    birthdaysEnabled,
+    lookupBirthday,
+    nextBirthday,
+} from '../../utils/Birthday.js';
 import { paginationComponentsV2, RagnarokComponent } from '../../utils/Util.js';
 
 @Discord()
@@ -34,64 +41,20 @@ export class Birthday {
             required: false,
             type: ApplicationCommandOptionType.User,
         })
-        user: GuildMember | null,
+        user: GuildMember | User | null,
         interaction: CommandInteraction
     ): Promise<void> {
-        const birthdayConfigDB = await BirthdayConfig.findOne({ GuildId: interaction.guild!.id });
-
-        if (!birthdayConfigDB) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Birthdays are currently disabled on this server. An admin may need to enable this feature by running `/config birthday`.',
-                true
-            );
-            return;
-        }
-
-        const member = user || (interaction.member as GuildMember | null);
-        if (!member) {
-            await RagnarokComponent(interaction, 'Error', 'Could not find member.', true);
-            return;
-        }
-
-        const birthdayDB = await Birthdays.findOne({ UserId: member.id });
-
-        if (!birthdayDB) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                `${member} does not have a birthday set!`,
-                true
-            );
-            return;
-        }
-
-        const nextBirthdayDate = moment(birthdayDB.Date, 'MM/DD').year(moment().year());
-        if (nextBirthdayDate.isBefore(moment())) {
-            nextBirthdayDate.add(1, 'year');
-        }
-
-        const timeUntilNextBirthday = moment.duration(nextBirthdayDate.diff(moment())).humanize();
-        const nextBirthdayFormatted = nextBirthdayDate.format('MMMM Do');
-
-        await RagnarokComponent(
-            interaction,
-            '🎉',
-            `${member}'s **next** birthday is in **${timeUntilNextBirthday}**, on **${nextBirthdayFormatted}**.`
-        );
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const memberId = user ? ('user' in user ? user.id : undefined) : interaction.user.id;
+        const result = await lookupBirthday(interaction.guild!.id, memberId);
+        await RagnarokComponent(interaction, result.title, result.message, true);
     }
 
-    /**
-     * The ability to set your birthdays
-     * @param interaction - The command interaction.
-     * @param client - The Discord client.
-     * @param date - Date of users birthday
-     */
-    @Slash({ description: 'Set your birthday', name: 'birthday-set' })
+    /** Store only a month and day. Existing per-server announcement markers must survive edits. */
+    @Slash({ description: 'Set the month and day of your birthday', name: 'birthday-set' })
     async set(
         @SlashOption({
-            description: 'Set your birthday (MM/DD/YYYY). Example: 12/31/2024',
+            description: 'Enter MM/DD, for example 12/31. Leave out your birth year.',
             name: 'date',
             required: true,
             type: ApplicationCommandOptionType.String,
@@ -99,200 +62,126 @@ export class Birthday {
         date: string,
         interaction: CommandInteraction
     ): Promise<void> {
-        const birthdayConfigDB = await BirthdayConfig.findOne({ GuildId: interaction.guild!.id });
-        if (!birthdayConfigDB) {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        if (!(await birthdaysEnabled(interaction.guild!.id))) {
+            await RagnarokComponent(interaction, 'Error', birthdaysDisabled, true);
+            return;
+        }
+
+        const value = date.trim();
+        const birthday = value.length === 5 ? nextBirthday(value) : null;
+        if (!birthday) {
             await RagnarokComponent(
                 interaction,
                 'Error',
-                'Birthdays are currently disabled on this server. An admin may need to enable this feature by running `/config birthday`.',
+                'Enter a real month and day as `MM/DD`, for example `12/31`. Leave out the year.',
                 true
             );
             return;
         }
 
-        const validateDate = moment(date, 'MM/DD/YYYY', true).isValid();
-
-        if (!validateDate) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Please input a valid date! Input should be in the format `MM/DD/YYYY`. For example: `12/31/2024`',
-                true
-            );
-            return;
-        }
-
-        const birthdayUpd = moment(date, 'MM/DD/YYYY');
-        const now = moment();
-
-        if (birthdayUpd.isAfter(now)) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                `You tried to set your birthday to: \`${date}\`. However, that date is in the future <:wut:745408596233289839>`,
-                true
-            );
-            return;
-        }
-
-        await Birthdays.findOneAndUpdate(
+        await Birthdays.updateOne(
             { UserId: interaction.user.id },
-            { Date: date, LastRun: null, UserId: interaction.user.id },
-            { returnDocument: 'after', upsert: true }
+            { $set: { Date: value } },
+            { upsert: true }
         );
-
         await RagnarokComponent(
             interaction,
             'Success',
-            `Your birthday has been successfully set to \`${date}\`.`
+            `Your birthday is set to **${birthday.format('MMMM Do')}**. Servers with birthdays enabled can display and announce it. Use \`/birthday-delete\` to remove it everywhere.`,
+            true
         );
     }
 
-    /**
-     * Delete your birthday from the database
-     * @param interaction - The command interaction.
-     * @param client - The Discord client.
-     */
-    @Slash({ description: 'Delete your birthday data', name: 'birthday-delete' })
+    /** Allow users to remove their data even if their server disabled announcements. */
+    @Slash({ description: 'Remove your birthday from all servers', name: 'birthday-delete' })
     async deleteBirthday(interaction: CommandInteraction): Promise<void> {
-        const birthdayConfigDB = await BirthdayConfig.findOne({ GuildId: interaction.guild!.id });
-        if (!birthdayConfigDB) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Birthdays are currently disabled on this server. An admin may need to enable this feature by running `/config birthday`.',
-                true
-            );
-            return;
-        }
-
-        const birthdayDB = await Birthdays.findOneAndDelete({ UserId: interaction.user.id });
-
-        if (!birthdayDB) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Unable to locate your birthday in the database.',
-                true
-            );
-            return;
-        }
-
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const removed = await Birthdays.deleteOne({ UserId: interaction.user.id });
         await RagnarokComponent(
             interaction,
-            'Success',
-            'Your birthday has been successfully removed from the database.'
+            'Birthday',
+            removed.deletedCount
+                ? 'Your birthday has been removed from all servers.'
+                : 'You have no birthday set.',
+            true
         );
     }
 
-    /**
-     * The ability to set or view birthdays
-     * @param interaction - The command interaction.
-     * @param client - The Discord client.
-     */
-    @Slash({ description: 'List all birthdays', name: 'birthdays' })
+    @Slash({ description: 'Show upcoming birthdays in this server', name: 'birthdays' })
     async list(interaction: CommandInteraction): Promise<void> {
-        const birthdayConfigDB = await BirthdayConfig.findOne({ GuildId: interaction.guild!.id });
-        if (!birthdayConfigDB) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Birthdays are currently disabled on this server. An admin may need to enable this feature by running `/config birthday`.',
-                true
-            );
+        await interaction.deferReply();
+        const guild = interaction.guild!;
+        if (!(await birthdaysEnabled(guild.id))) {
+            await RagnarokComponent(interaction, 'Error', birthdaysDisabled);
             return;
         }
 
-        // Fetch all birthdays from the database
-        const rows = await Birthdays.find();
+        // Fill small rosters with one bounded request. Large servers may have a partial
+        // member cache, so label that result instead of downloading the entire server.
+        const members =
+            guild.members.cache.size < guild.memberCount && guild.memberCount <= 1000
+                ? await guild.members.list({ limit: 1000 }).catch(() => guild.members.cache)
+                : guild.members.cache;
+        const memberIds = new Set(members.keys());
+        memberIds.add(interaction.user.id);
+        const partial = memberIds.size < guild.memberCount;
+        const notice = 'Showing known members only. Check anyone else with `/birthday`.';
 
-        // Filter the rows to include only users who are in the guild
-        const filteredRows = rows.filter((row) => {
-            // Check if UserId is defined and not null
-            if (row.UserId) {
-                return interaction.guild!.members.cache.has(row.UserId);
-            }
-            return false; // Filter out rows with undefined or null UserId
-        });
-
-        if (!filteredRows.length) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'There are no users with a defined birthday within this guild.',
-                true
-            );
-            return;
+        const ids = [...memberIds];
+        const rows: { Date?: string | null; UserId?: string | null }[] = [];
+        for (let start = 0; start < ids.length; start += 5000) {
+            const batch = await Birthdays.find(
+                { UserId: { $in: ids.slice(start, start + 5000) } },
+                { _id: 0, Date: 1, UserId: 1 }
+            ).lean();
+            rows.push(...batch);
         }
-
         const now = moment();
-
-        const computeNextBirthday = (dateStr: string) => {
-            const parsed = moment(dateStr, ['MM/DD/YYYY', 'MM/DD'], true);
-            if (!parsed.isValid()) {
-                return null;
-            }
-
-            // Normalize to the next occurrence of this month/day
-            const next = moment(parsed).year(now.year());
-            // If it already passed (strictly before today), push to next year
-            if (next.isBefore(now, 'day')) {
-                next.add(1, 'year');
-            }
-            return next;
-        };
-
-        // Sort by upcoming birthday date (soonest first)
-        const sortedRows = filteredRows
-            .map((row) => {
-                const next = row.Date ? computeNextBirthday(row.Date) : null;
-                return { next, row };
+        const upcoming = rows
+            .flatMap((row) => {
+                if (!(row.UserId && memberIds.has(row.UserId))) {
+                    return [];
+                }
+                const next = nextBirthday(row.Date, now);
+                return next ? [{ next, userId: row.UserId }] : [];
             })
-            .filter(
-                (x): x is { row: (typeof filteredRows)[number]; next: moment.Moment } => !!x.next
-            )
-            .sort((a, b) => a.next.valueOf() - b.next.valueOf())
-            .map((x) => x.row);
+            .sort(
+                (a, b) => a.next.valueOf() - b.next.valueOf() || a.userId.localeCompare(b.userId)
+            );
 
+        if (!upcoming.length) {
+            await RagnarokComponent(
+                interaction,
+                'Birthday',
+                partial
+                    ? `No matching birthdays found. ${notice}`
+                    : 'No birthdays yet. Add yours with `/birthday-set`.'
+            );
+            return;
+        }
         const itemsPerPage = 10;
-        const totalPages = Math.max(1, Math.ceil(sortedRows.length / itemsPerPage));
-
-        const buildPage = (pageIndex: number): Promise<ContainerBuilder> => {
-            const clamped = Math.min(Math.max(0, pageIndex), totalPages - 1);
-            const start = clamped * itemsPerPage;
-            const pageRows = sortedRows.slice(start, start + itemsPerPage);
-
-            const lines = pageRows.map((row) => {
-                const member = row.UserId
-                    ? (interaction.guild!.members.cache.get(row.UserId) ?? null)
-                    : null;
-
-                const bdayNow = moment();
-                const next =
-                    (row.Date ? computeNextBirthday(row.Date) : null) ??
-                    moment(row.Date ?? '', ['MM/DD/YYYY', 'MM/DD']);
-                const datePretty = next.isValid() ? next.format('Do MMMM') : 'Unknown';
-                const diffInMilliseconds = next.isValid() ? next.diff(bdayNow) : 0;
-                const inText = next.isValid() ? ms(diffInMilliseconds, { long: true }) : 'Unknown';
-
-                return `- ${member ? member.toString() : '`Unknown User`'} • \`${datePretty}\` • \`${inText}\``;
-            });
-
-            const header = new TextDisplayBuilder().setContent(
-                ['# 🎂 Birthdays', totalPages > 1 ? `> Page: ${clamped + 1}/${totalPages}` : '']
-                    .filter(Boolean)
-                    .join('\n')
-            );
-
-            const body = new TextDisplayBuilder().setContent(
-                lines.length ? lines.join('\n') : '_No results._'
-            );
-
+        const totalPages = Math.ceil(upcoming.length / itemsPerPage);
+        const buildPage = (page: number): Promise<ContainerBuilder> => {
+            const start = page * itemsPerPage;
+            const lines = upcoming
+                .slice(start, start + itemsPerPage)
+                .map(
+                    ({ next, userId }) =>
+                        `- <@${userId}> • **${next.format('MMMM Do')}** • ${birthdayCountdown(next, now)}`
+                );
+            const header = [
+                '# 🎂 Upcoming birthdays',
+                partial ? `> ${notice}` : '',
+                totalPages > 1 ? `> Page ${page + 1} of ${totalPages}` : '',
+            ]
+                .filter(Boolean)
+                .join('\n');
             return Promise.resolve(
                 new ContainerBuilder()
-                    .addTextDisplayComponents(header)
+                    .addTextDisplayComponents(new TextDisplayBuilder().setContent(header))
                     .addSeparatorComponents((s) => s.setSpacing(SeparatorSpacingSize.Small))
-                    .addTextDisplayComponents(body)
+                    .addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join('\n')))
             );
         };
 
