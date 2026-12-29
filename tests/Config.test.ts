@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
 
-async function loadConfig(uri?: string) {
+async function loadConfig(uri?: string, settings: Record<string, string> = {}) {
     const path = new URL('../src/config/Config.ts', import.meta.url).pathname;
     const child = Bun.spawn([process.execPath, '--no-env-file', '-e', `await import(${JSON.stringify(path)})`], {
         cwd: '/tmp',
-        env: { BOT_TOKEN: 'test-token', ...(uri ? { MONGO_URI: uri } : {}) },
+        env: { BOT_TOKEN: 'test-token', ...settings, ...(uri ? { MONGO_URI: uri } : {}) },
         stdout: 'pipe',
         stderr: 'pipe',
     });
@@ -26,5 +26,19 @@ test('invalid MongoDB URI fails clearly', async () => {
 test('supported MongoDB URI schemes validate without connecting', async () => {
     for (const uri of ['mongodb://127.0.0.1/test', 'mongodb+srv://example.invalid/test']) {
         expect((await loadConfig(uri)).code).toBe(0);
+    }
+});
+
+test('AI limits and cooldowns must be positive and finite', async () => {
+    for (const [key, value] of [
+        ['MAX_AI_QUERIES_LIMIT', '0'],
+        ['MAX_AI_QUERIES_LIMIT', '1.5'],
+        ['MAX_AI_QUERIES_LIMIT', 'Infinity'],
+        ['AI_QUERIES_RESET_TIME', '0h'],
+        ['AI_QUERIES_RESET_TIME', 'invalid'],
+    ]) {
+        const result = await loadConfig('mongodb://example.invalid/test', { [key]: value });
+        expect(result.code).not.toBe(0);
+        expect(result.error).toContain(`Missing or invalid environment variables: ${key}`);
     }
 });

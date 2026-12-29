@@ -16,7 +16,18 @@ const configSchema = z.object({
         .string()
         .optional()
         .transform((val) => (val ? stringToArray(val) : [])),
-    AI_QUERIES_RESET_TIME: z.string().optional().default('24h'),
+    AI_QUERIES_RESET_TIME: z
+        .string()
+        .trim()
+        .default('24h')
+        .refine((value) => {
+            try {
+                const interval = durationToMs(value);
+                return interval > 0 && Number.isSafeInteger(Date.now() + interval);
+            } catch {
+                return false;
+            }
+        }),
     AI_STAFF_ROLE_IDS: z
         .string()
         .optional()
@@ -34,7 +45,7 @@ const configSchema = z.object({
         .string()
         .optional()
         .transform((val) => (val ? stringToArray(val) : undefined)),
-    MAX_AI_QUERIES_LIMIT: z.string().optional().default('30').transform(Number),
+    MAX_AI_QUERIES_LIMIT: z.coerce.number().int().positive().default(30),
 
     // MongoDB is required before the client can log in.
     MONGO_URI: z

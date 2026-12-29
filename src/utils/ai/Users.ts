@@ -86,28 +86,6 @@ export async function setAIUserPersona(userId: string, personaId: string | null)
     }
 }
 
-async function setAiUserData(userId: string, data: AIUserData): Promise<AIUserData> {
-    await AIUser.findOneAndUpdate(
-        { UserId: userId },
-        {
-            $set: {
-                Blacklisted: data.blacklisted,
-                Expiration: data.expiration,
-                QueriesRemaining: data.queriesRemaining,
-                TotalQueries: data.totalQueries,
-                UserId: userId,
-                Whitelisted: data.whitelisted,
-            },
-        },
-        { upsert: true }
-    ).exec();
-    return data;
-}
-
-function calculateExpiration(current: number, next: number): number {
-    return current > 1 ? current : next;
-}
-
 function resolveNonAdminAvailability(
     previous: AIUserData | null,
     maxLimit: number,
@@ -143,11 +121,10 @@ function resolveNonAdminAvailability(
         };
     }
 
-    if (previous.queriesRemaining > 0) {
+    if (previous.expiration > now && previous.queriesRemaining > 0) {
         return {
             data: {
                 ...previous,
-                expiration: calculateExpiration(previous.expiration, nextExpiration),
                 queriesRemaining: previous.queriesRemaining - 1,
                 totalQueries: previous.totalQueries + 1,
             },
@@ -155,7 +132,7 @@ function resolveNonAdminAvailability(
         };
     }
 
-    if (now > previous.expiration) {
+    if (now >= previous.expiration) {
         return {
             data: {
                 ...previous,
@@ -176,7 +153,7 @@ function resolveNonAdminAvailability(
 }
 
 export async function checkAIAvailability(userId: string): Promise<AIAvailabilityResult> {
-    const maxLimit = Math.max(1, Number(config.MAX_AI_QUERIES_LIMIT || 30));
+    const maxLimit = config.MAX_AI_QUERIES_LIMIT;
     const resetTimeMs = getResetTimeMs();
     const now = Date.now();
     const nextExpiration = now + resetTimeMs;
@@ -224,6 +201,7 @@ export async function checkAIAvailability(userId: string): Promise<AIAvailabilit
                         $and: [
                             { $eq: ['$Blacklisted', false] },
                             { $eq: ['$Whitelisted', false] },
+                            { $gt: ['$Expiration', now] },
                             { $gt: ['$QueriesRemaining', 0] },
                         ],
                     },
@@ -231,8 +209,7 @@ export async function checkAIAvailability(userId: string): Promise<AIAvailabilit
                         $and: [
                             { $eq: ['$Blacklisted', false] },
                             { $eq: ['$Whitelisted', false] },
-                            { $lte: ['$QueriesRemaining', 0] },
-                            { $lt: ['$Expiration', now] },
+                            { $lte: ['$Expiration', now] },
                         ],
                     },
                     _canUseWhitelist: {
@@ -246,19 +223,7 @@ export async function checkAIAvailability(userId: string): Promise<AIAvailabilit
                         $cond: [
                             '$_canUseWhitelist',
                             1,
-                            {
-                                $cond: [
-                                    '$_canUseNormal',
-                                    {
-                                        $cond: [
-                                            { $gt: ['$Expiration', 1] },
-                                            '$Expiration',
-                                            nextExpiration,
-                                        ],
-                                    },
-                                    { $cond: ['$_canUseReset', nextExpiration, '$Expiration'] },
-                                ],
-                            },
+                            { $cond: ['$_canUseReset', nextExpiration, '$Expiration'] },
                         ],
                     },
                     QueriesRemaining: {
@@ -298,45 +263,61 @@ export async function checkAIAvailability(userId: string): Promise<AIAvailabilit
     return resolveNonAdminAvailability(toAIUserData(previousDoc), maxLimit, now, nextExpiration);
 }
 
-export async function setAIBlacklist(userId: string, blacklisted: boolean): Promise<AIUserData> {
-    const maxLimit = Math.max(1, Number(config.MAX_AI_QUERIES_LIMIT || 30));
-    const existing = await getAiUserData(userId);
-
-    const next: AIUserData = {
-        blacklisted,
-        expiration: 1,
-        queriesRemaining: maxLimit,
-        totalQueries: existing?.totalQueries ?? 0,
-        whitelisted: false,
-    };
-    return setAiUserData(userId, next);
+/** Refund the failed request without crediting a later quota window or undoing staff changes. */
+export async function refundAIQuery(userId: string, reservation: AIUserData): Promise<void> {
+    await AIUser.updateOne(
+        { TotalQueries: { $gt: 0 }, UserId: userId },
+        [
+            {
+                $set: {
+                    QueriesRemaining: {
+                        $cond: [
+                            {
+                                $and: [
+                                    { $eq: ['$Expiration', reservation.expiration] },
+                                    { $gt: ['$Expiration', 1] },
+                                    { $lt: ['$QueriesRemaining', config.MAX_AI_QUERIES_LIMIT] },
+                                ],
+                            },
+                            { $add: ['$QueriesRemaining', 1] },
+                            '$QueriesRemaining',
+                        ],
+                    },
+                    TotalQueries: { $subtract: ['$TotalQueries', 1] },
+                },
+            },
+        ],
+        { updatePipeline: true }
+    ).exec();
 }
 
-export async function setAIWhitelist(userId: string, whitelisted: boolean): Promise<AIUserData> {
-    const maxLimit = Math.max(1, Number(config.MAX_AI_QUERIES_LIMIT || 30));
-    const existing = await getAiUserData(userId);
-
-    const next: AIUserData = {
-        blacklisted: false,
-        expiration: 1,
-        queriesRemaining: maxLimit,
-        totalQueries: existing?.totalQueries ?? 0,
-        whitelisted,
-    };
-    return setAiUserData(userId, next);
+// Change only the requested fields. A query may finish while staff are managing access.
+async function resetLimits(
+    userId: string,
+    access?: { Blacklisted: boolean; Whitelisted: boolean }
+): Promise<AIUserData> {
+    const result = await AIUser.findOneAndUpdate(
+        { UserId: userId },
+        { $set: { ...access, Expiration: 1, QueriesRemaining: config.MAX_AI_QUERIES_LIMIT } },
+        { lean: true, returnDocument: 'after', upsert: true }
+    ).exec();
+    const updated = toAIUserData(result);
+    if (!updated) {
+        throw new Error('Failed to update AI query limits.');
+    }
+    return updated;
 }
 
-export async function resetAICooldown(userId: string): Promise<AIUserData> {
-    const maxLimit = Math.max(1, Number(config.MAX_AI_QUERIES_LIMIT || 30));
-    const existing = await getAiUserData(userId);
-    const next: AIUserData = {
-        blacklisted: existing?.blacklisted ?? false,
-        expiration: 1,
-        queriesRemaining: maxLimit,
-        totalQueries: existing?.totalQueries ?? 0,
-        whitelisted: existing?.whitelisted ?? false,
-    };
-    return setAiUserData(userId, next);
+export function setAIBlacklist(userId: string, blacklisted: boolean): Promise<AIUserData> {
+    return resetLimits(userId, { Blacklisted: blacklisted, Whitelisted: false });
+}
+
+export function setAIWhitelist(userId: string, whitelisted: boolean): Promise<AIUserData> {
+    return resetLimits(userId, { Blacklisted: false, Whitelisted: whitelisted });
+}
+
+export function resetAICooldown(userId: string): Promise<AIUserData> {
+    return resetLimits(userId);
 }
 
 /** Deletes all AI conversation history for a single guild. Returns number of docs removed. */

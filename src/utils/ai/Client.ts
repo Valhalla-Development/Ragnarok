@@ -52,13 +52,12 @@ class MongoHistoryStorage implements IHistoryStorage {
 
 let aiClient: OpenRouterClient | null = null;
 
-export function aiLogStart(userId: string, prompt: string): void {
+export function aiLogStart(userId: string, promptLength: number): void {
     if (!config.ENABLE_LOGGING) {
         return;
     }
 
-    const shortPrompt = prompt.length > 80 ? `${prompt.slice(0, 77)}...` : prompt;
-    log.info(`[AI] OpenRouter query user:${userId} — ${shortPrompt}`);
+    log.info(`[AI] OpenRouter query user:${userId} characters:${promptLength}`);
 }
 
 export function aiLogDone(result: ChatCompletionResult, durationMs: number): void {
@@ -67,7 +66,7 @@ export function aiLogDone(result: ChatCompletionResult, durationMs: number): voi
     }
 
     const totalTokens = result.usage?.total_tokens;
-    const { cost } = result as { cost?: number };
+    const { cost } = result;
     const costStr = typeof cost === 'number' ? ` cost $${cost.toFixed(6)}` : '';
     log.ok(
         `[AI] Complete (${durationMs}ms) model ${result.model} tokens ${String(totalTokens)}${costStr}`
@@ -75,11 +74,7 @@ export function aiLogDone(result: ChatCompletionResult, durationMs: number): voi
 }
 
 export function getResetTimeMs(): number {
-    try {
-        return durationToMs(config.AI_QUERIES_RESET_TIME);
-    } catch {
-        return durationToMs('24h');
-    }
+    return durationToMs(config.AI_QUERIES_RESET_TIME);
 }
 
 export function isAIEnabled(): boolean {
@@ -104,12 +99,15 @@ export function getClient(): OpenRouterClient {
 }
 
 export function normalizeResponseContent(content: unknown): string {
+    if (content == null) {
+        return '';
+    }
     if (typeof content === 'string') {
         return content.trim();
     }
 
     try {
-        return JSON.stringify(content, null, 2);
+        return JSON.stringify(content, null, 2) ?? '';
     } catch {
         return String(content);
     }
