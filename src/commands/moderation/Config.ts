@@ -27,6 +27,7 @@ import {
     SelectMenuComponent,
     Slash,
 } from 'discordx';
+import { isPublicRole } from '../../guards/PublicRole.js';
 import { UserHasPerm } from '../../guards/UserHasPerm.js';
 import AdsProtection from '../../mongo/AdsProtection.js';
 import AutoRole from '../../mongo/AutoRole.js';
@@ -49,7 +50,6 @@ import {
     setAIGuildPersona,
 } from '../../utils/ai/Index.js';
 import { personas } from '../../utils/ai/personas/Index.js';
-import { log } from '../../utils/Console.js';
 import {
     buildHoneypotWarningContainer,
     editHoneypotWarningMessage,
@@ -91,7 +91,7 @@ const DAD_ENABLE_BUTTON_ID = 'cfg:dad:enable';
 const DAD_DISABLE_BUTTON_ID = 'cfg:dad:disable';
 const ROCK_ENABLE_BUTTON_ID = 'cfg:rock:enable';
 const ROCK_DISABLE_BUTTON_ID = 'cfg:rock:disable';
-const ROLEMENU_SELECT_ID = 'cfg:rolemenu:roles:string';
+const ROLEMENU_SELECT_ID = 'cfg:rolemenu:roles';
 const ROLEMENU_CLEAR_BUTTON_ID = 'cfg:rolemenu:clear';
 const AUTOROLE_SELECT_ID = 'cfg:autorole:role';
 const AUTOROLE_DISABLE_BUTTON_ID = 'cfg:autorole:disable';
@@ -135,6 +135,17 @@ const configControl: GuardFunction<CommandInteraction | MessageComponentInteract
         ) {
             await interaction.reply({
                 content: 'You need Ban Members to configure a honeypot.',
+                flags: MessageFlags.Ephemeral,
+            });
+            return;
+        }
+        if (
+            (interaction.customId.startsWith('cfg:autorole:') ||
+                interaction.customId.startsWith('cfg:rolemenu:')) &&
+            !interaction.memberPermissions?.has(PermissionsBitField.Flags.ManageRoles)
+        ) {
+            await interaction.reply({
+                content: 'You need Manage Roles to configure public roles.',
                 flags: MessageFlags.Ephemeral,
             });
             return;
@@ -408,48 +419,35 @@ export class Config {
     }
 
     @SelectMenuComponent({ id: ROLEMENU_SELECT_ID })
-    async onRolemenuSelect(interaction: AnySelectMenuInteraction): Promise<void> {
-        const { guild } = interaction;
-        if (!guild) {
+    async onRolemenuSelect(interaction: RoleSelectMenuInteraction): Promise<void> {
+        if (!interaction.inCachedGuild()) {
             return;
         }
-        if (!interaction.isStringSelectMenu()) {
+        const { guild, member } = interaction;
+        const selected = [...new Set(interaction.values)];
+        if (
+            selected.length === 0 ||
+            selected.length > 25 ||
+            !selected.every((id) => isPublicRole(guild.roles.cache.get(id), member))
+        ) {
+            await this.updateModuleWithNotice(
+                interaction,
+                'rolemenu',
+                '❌ Nothing changed. Choose up to 25 non-staff roles below your role and mine. Check Manage Roles and channel overrides.'
+            );
             return;
         }
-
-        const member = await guild.members.fetch(interaction.user.id);
-        const botMember = guild.members.me;
-
-        if (!botMember) {
-            return;
-        }
-
-        const selectedRoleIds = [...new Set(interaction.values)];
-        const validRoleIds = selectedRoleIds.filter((roleId) => {
-            const role = guild.roles.cache.get(roleId);
-            if (!role) {
-                return false;
-            }
-            if (role.position >= botMember.roles.highest.position) {
-                return false;
-            }
-            if (
-                guild.ownerId !== interaction.user.id &&
-                role.position >= member.roles.highest.position
-            ) {
-                return false;
-            }
-            return true;
-        });
 
         await RoleMenu.findOneAndUpdate(
             { GuildId: guild.id },
-            { $set: { RoleList: validRoleIds.slice(0, 25) } },
-            { returnDocument: 'after', upsert: true }
+            { $set: { RoleList: selected } },
+            { upsert: true }
         );
-
-        const payload = await this.buildPayload(guild, 'rolemenu');
-        await interaction.editReply(payload);
+        await this.updateModuleWithNotice(
+            interaction,
+            'rolemenu',
+            '✅ Saved. Run `/rolemenu` to publish the updated buttons.'
+        );
     }
 
     @ButtonComponent({ id: ROLEMENU_CLEAR_BUTTON_ID })
@@ -470,59 +468,29 @@ export class Config {
 
     @SelectMenuComponent({ id: AUTOROLE_SELECT_ID })
     async onAutoroleSelect(interaction: RoleSelectMenuInteraction): Promise<void> {
-        if (!interaction.guild) {
+        if (!interaction.inCachedGuild()) {
             return;
         }
-
-        try {
-            const [roleId] = interaction.values;
-            if (!roleId) {
-                return;
-            }
-
-            const role = interaction.guild.roles.cache.get(roleId);
-            if (!role) {
-                const payload = await this.buildPayload(interaction.guild, 'autorole');
-                await interaction.editReply(payload);
-                return;
-            }
-
-            const member = await interaction.guild.members.fetch(interaction.user.id);
-            const botMember = interaction.guild.members.me;
-
-            if (!botMember) {
-                const payload = await this.buildPayload(interaction.guild, 'autorole');
-                await interaction.editReply(payload);
-                return;
-            }
-
-            if (role.position >= member.roles.highest.position) {
-                const payload = await this.buildPayload(interaction.guild, 'autorole');
-                await interaction.editReply(payload);
-                return;
-            }
-
-            if (role.position >= botMember.roles.highest.position) {
-                const payload = await this.buildPayload(interaction.guild, 'autorole');
-                await interaction.editReply(payload);
-                return;
-            }
-
-            await AutoRole.findOneAndUpdate(
-                { GuildId: interaction.guild.id },
-                { $set: { Role: role.id } },
-                { returnDocument: 'after', upsert: true }
+        const [roleId] = interaction.values;
+        const role = roleId ? interaction.guild.roles.cache.get(roleId) : undefined;
+        if (!isPublicRole(role, interaction.member)) {
+            await this.updateModuleWithNotice(
+                interaction,
+                'autorole',
+                '❌ Nothing changed. Choose a non-staff role below your role and mine. Check Manage Roles and channel overrides.'
             );
-
-            const payload = await this.buildPayload(interaction.guild, 'autorole');
-            await interaction.editReply(payload);
-        } catch (error) {
-            log.error('AutoRole select failed', error);
-            await interaction.followUp({
-                content: 'Could not update AutoRole. Check permissions and try again.',
-                flags: MessageFlags.Ephemeral,
-            });
+            return;
         }
+        await AutoRole.findOneAndUpdate(
+            { GuildId: interaction.guild.id },
+            { $set: { Role: role.id } },
+            { upsert: true }
+        );
+        await this.updateModuleWithNotice(
+            interaction,
+            'autorole',
+            '✅ New members will receive this role.'
+        );
     }
 
     @ButtonComponent({ id: AUTOROLE_DISABLE_BUTTON_ID })
@@ -827,27 +795,6 @@ export class Config {
             : `Unavailable (\`${channelId}\`)`;
     }
 
-    private async sanitizeRoleMenuRoles(guild: Guild): Promise<string[]> {
-        const roleMenu = await RoleMenu.findOne({ GuildId: guild.id });
-        if (!roleMenu?.RoleList?.length) {
-            return [];
-        }
-
-        const validRoleIds = roleMenu.RoleList.filter((roleId: string) =>
-            guild.roles.cache.has(roleId)
-        );
-
-        if (validRoleIds.length !== roleMenu.RoleList.length) {
-            await RoleMenu.findOneAndUpdate(
-                { GuildId: guild.id },
-                { $set: { RoleList: validRoleIds } },
-                { returnDocument: 'after', upsert: true }
-            );
-        }
-
-        return validRoleIds;
-    }
-
     private buildModuleSelector(current: ConfigModule): StringSelectMenuBuilder {
         const placeholder =
             current === 'home' ? '⚙️ Home - Choose a module...' : '⚙️ Choose a module...';
@@ -1015,7 +962,13 @@ export class Config {
         }
 
         if (module === 'rolemenu') {
-            const validRoleIds = await this.sanitizeRoleMenuRoles(guild);
+            const menu = await RoleMenu.findOne({ GuildId: guild.id });
+            const configured = (menu?.RoleList ?? []).filter(
+                (id): id is string => typeof id === 'string'
+            );
+            const validRoleIds = configured
+                .filter((id) => isPublicRole(guild.roles.cache.get(id)))
+                .slice(0, 25);
             const rolePreview = validRoleIds.length
                 ? validRoleIds
                       .slice(0, 10)
@@ -1026,17 +979,24 @@ export class Config {
             return {
                 controls: [
                     selector,
-                    this.buildRoleMenuSelect(guild, validRoleIds),
+                    new RoleSelectMenuBuilder()
+                        .setCustomId(ROLEMENU_SELECT_ID)
+                        .setPlaceholder('Search for up to 25 public roles')
+                        .setMinValues(1)
+                        .setMaxValues(25)
+                        .setDefaultRoles(...validRoleIds),
                     new ButtonBuilder()
                         .setCustomId(ROLEMENU_CLEAR_BUTTON_ID)
                         .setLabel('Clear Roles')
                         .setStyle(ButtonStyle.Secondary)
-                        .setDisabled(validRoleIds.length === 0),
+                        .setDisabled(configured.length === 0),
                 ],
                 lines: [
-                    `> Roles Configured: \`${validRoleIds.length.toLocaleString()}\``,
+                    `> Available roles: \`${validRoleIds.length.toLocaleString()}\``,
                     `> ${rolePreview}`,
-                    `> Hidden (cannot be managed by bot): \`${Math.max(0, guild.roles.cache.size - 1 - this.getManageableRoleIds(guild).length).toLocaleString()}\``,
+                    configured.length > validRoleIds.length
+                        ? `> ⚠️ ${configured.length - validRoleIds.length} roles are unavailable or grant staff permissions.`
+                        : '',
                     '> Set roles here, then mods can run `/rolemenu` to post/refresh the menu.',
                 ].filter(Boolean),
                 title: '# 🎛️ RoleMenu',
@@ -1061,7 +1021,9 @@ export class Config {
                 ],
                 lines: [
                     `> Current Role: ${roleMention}`,
-                    '> Choose a role below to set AutoRole.',
+                    autorole?.Role && !isPublicRole(guild.roles.cache.get(autorole.Role))
+                        ? '> ⚠️ This role is unavailable or grants staff permissions. Choose a different role.'
+                        : '> Choose a non-staff role for every new member.',
                 ].filter(Boolean),
                 title: '# 🎭 AutoRole',
             };
@@ -1457,56 +1419,5 @@ export class Config {
             );
 
         return { components: [container] };
-    }
-
-    private getManageableRoleIds(guild: Guild): string[] {
-        const botMember = guild.members.me;
-        if (!botMember) {
-            return [];
-        }
-
-        return guild.roles.cache
-            .filter(
-                (role) =>
-                    role.id !== guild.id &&
-                    !role.managed &&
-                    role.position < botMember.roles.highest.position
-            )
-            .sort((a, b) => b.position - a.position)
-            .map((role) => role.id);
-    }
-
-    private buildRoleMenuSelect(guild: Guild, selectedRoleIds: string[]): StringSelectMenuBuilder {
-        const selectedSet = new Set(selectedRoleIds);
-        const manageableRoleIds = this.getManageableRoleIds(guild);
-        const optionIds = manageableRoleIds.slice(0, 25);
-
-        const select = new StringSelectMenuBuilder().setCustomId(ROLEMENU_SELECT_ID);
-
-        if (optionIds.length === 0) {
-            return select
-                .setPlaceholder('No roles available for RoleMenu')
-                .setMinValues(0)
-                .setMaxValues(1)
-                .setDisabled(true)
-                .addOptions({ label: 'No manageable roles', value: 'none' });
-        }
-
-        select
-            .setPlaceholder('Select roles for RoleMenu')
-            .setMinValues(1)
-            .setMaxValues(optionIds.length)
-            .addOptions(
-                optionIds.map((roleId) => {
-                    const role = guild.roles.cache.get(roleId)!;
-                    return {
-                        default: selectedSet.has(role.id),
-                        label: role.name.slice(0, 100),
-                        value: role.id,
-                    };
-                })
-            );
-
-        return select;
     }
 }

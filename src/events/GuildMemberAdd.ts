@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createCanvas, loadImage, registerFont } from 'canvas';
 import {
@@ -10,9 +10,11 @@ import {
 } from 'discord.js';
 import { type ArgsOf, type Client, Discord, On } from 'discordx';
 import ordinal from 'ordinal';
+import { isPublicRole } from '../guards/PublicRole.js';
 import AutoRole from '../mongo/AutoRole.js';
 import Logging from '../mongo/Logging.js';
 import Welcome from '../mongo/Welcome.js';
+import { log } from '../utils/Console.js';
 import { RagnarokContainer, updateStatus } from '../utils/Util.js';
 
 registerFont('./assets/canvas/fonts/Handlee-Regular.ttf', {
@@ -22,6 +24,19 @@ registerFont('./assets/canvas/fonts/Handlee-Regular.ttf', {
 registerFont('./assets/canvas/fonts/Montserrat-SemiBold.ttf', {
     family: 'Montserrat',
 });
+
+// All members share the same immutable background. Retry on the next join if loading fails.
+let welcomeBackground: ReturnType<typeof loadImage> | undefined;
+
+function getWelcomeBackground() {
+    welcomeBackground ??= readFile(path.join(process.cwd(), 'assets/canvas/images/Welcome.png'))
+        .then((data) => loadImage(data))
+        .catch((error: unknown) => {
+            welcomeBackground = undefined;
+            throw error;
+        });
+    return welcomeBackground;
+}
 
 /**
  * Discord.js GuildMemberAdd event handler.
@@ -42,28 +57,26 @@ export class GuildMemberAdd {
         async function sendWelcomeMessage() {
             const welcome = await Welcome.findOne({ GuildId: member.guild.id });
 
-            if (!welcome) {
+            const channel = welcome?.ChannelId
+                ? member.guild.channels.cache.get(welcome.ChannelId)
+                : null;
+            if (
+                channel?.type !== ChannelType.GuildText ||
+                !member.guild.members.me
+                    ?.permissionsIn(channel)
+                    .has([
+                        PermissionsBitField.Flags.ViewChannel,
+                        PermissionsBitField.Flags.SendMessages,
+                        PermissionsBitField.Flags.AttachFiles,
+                    ])
+            ) {
                 return;
             }
-
-            const welcomeId = welcome.ChannelId;
-            if (!welcomeId) {
-                await Welcome.deleteMany({ GuildId: member.guild.id });
-                return;
-            }
-            const channel = member.guild.channels.cache.get(welcomeId);
-
-            if (!channel) {
-                await Welcome.deleteMany({ GuildId: member.guild.id });
-                return;
-            }
-
-            const img = readFileSync(path.join(process.cwd(), 'assets/canvas/images/Welcome.png'));
 
             const canvas = createCanvas(700, 300);
             const ctx = canvas.getContext('2d');
 
-            const background = await loadImage(img);
+            const background = await getWelcomeBackground();
             ctx.drawImage(background, 0, 0, canvas.width, canvas.height);
 
             // Bars
@@ -103,13 +116,10 @@ export class GuildMemberAdd {
 
             ctx.drawImage(avatar, 265, 65, 170, 170);
 
-            const attachment = new AttachmentBuilder(canvas.toBuffer(), { name: 'welcome.jpg' });
+            const attachment = new AttachmentBuilder(canvas.toBuffer(), { name: 'welcome.png' });
 
-            if (channel && channel.type === ChannelType.GuildText) {
-                channel.send({ files: [attachment] });
-            }
+            await channel.send({ files: [attachment] });
         }
-        await sendWelcomeMessage();
 
         async function addUserRole() {
             const autoRole = await AutoRole.findOne({ GuildId: member.guild.id });
@@ -119,18 +129,20 @@ export class GuildMemberAdd {
             }
 
             const role = member.guild.roles.cache.get(autoRole.Role);
-            if (!role) {
-                return;
+            if (isPublicRole(role)) {
+                await member.roles.add(role);
             }
-
-            if (!member.guild?.members.me?.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
-                await AutoRole.deleteMany({ GuildId: member.guild.id });
-                return;
-            }
-
-            await member.roles.add(role);
         }
-        await addUserRole();
+
+        // A failed welcome image or direct role change must not suppress the other join actions.
+        await Promise.all([
+            sendWelcomeMessage().catch((error: unknown) =>
+                log.error('Could not send the welcome image', error)
+            ),
+            addUserRole().catch((error: unknown) =>
+                log.error('Could not assign the join role', error)
+            ),
+        ]);
 
         // If logging is enabled, send an embed to the set channel
         const logging = await Logging.findOne({ GuildId: member.guild.id });
@@ -167,7 +179,7 @@ export class GuildMemberAdd {
 
                 // Send the embed to the logging channel
                 if (channel) {
-                    channel.send({
+                    await channel.send({
                         allowedMentions: { parse: [] },
                         components: [container],
                         flags: MessageFlags.IsComponentsV2,
