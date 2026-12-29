@@ -1,5 +1,6 @@
 import { codeBlock, Events, MessageFlags, type RepliableInteraction } from 'discord.js';
 import { type ArgsOf, type Client, Discord, On } from 'discordx';
+import { Error as MongoError } from 'mongoose';
 import { config } from '../config/Config.js';
 import { log } from '../utils/Console.js';
 import { getTextChannel, handleError, RagnarokContainer, updateLevel } from '../utils/Util.js';
@@ -71,6 +72,13 @@ export class InteractionCreate {
                 await updateLevel(interaction);
             }
         } catch (error) {
+            if (error instanceof MongoError.VersionError) {
+                await reportFailure(
+                    interaction,
+                    'Your data changed in another action. Refresh the panel and try again.'
+                ).catch(() => null);
+                return;
+            }
             await reportFailure(
                 interaction,
                 'Something went wrong. Check the result before trying again.'

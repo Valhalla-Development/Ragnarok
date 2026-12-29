@@ -1,5 +1,6 @@
 import type { BalanceInterface } from '../../mongo/Balance.js';
 import { ecoPrices } from './Config.js';
+import type { BalanceDoc } from './Profile.js';
 
 export type ShopAction = 'buy' | 'sell' | 'upgrade';
 export type ShopMode = ShopAction;
@@ -27,11 +28,17 @@ const UPGRADE_COST_MULTIPLIER = 3;
 type SeedItem = 'corn' | 'wheat' | 'potato' | 'tomato';
 
 export function runShopAction(
-    balance: BalanceInterface,
+    balance: BalanceDoc,
     action: ShopAction,
     item: ShopItem,
     quantity = 1
 ): Promise<{ ok: boolean; message: string }> {
+    if (!Number.isSafeInteger(quantity) || quantity < 1) {
+        return Promise.resolve({ message: 'Select a whole number of packs.', ok: false });
+    }
+    // Bank operations and message payouts use atomic updates outside document
+    // versioning. Match the amounts used to calculate this purchase or sale.
+    balance.$where = { ...balance.$where, Bank: balance.Bank, Total: balance.Total };
     if (action === 'buy') {
         return doBuy(balance, item, quantity);
     }
@@ -42,13 +49,13 @@ export function runShopAction(
 }
 
 async function doBuy(
-    balance: BalanceInterface,
+    balance: BalanceDoc,
     item: ShopItem,
     quantity: number
 ): Promise<{ ok: boolean; message: string }> {
     ensureItems(balance);
     ensureBoosts(balance);
-    const qty = Math.max(1, quantity);
+    const qty = quantity;
 
     if (item === 'rod') {
         if (balance.Items!.FishingRod) {
@@ -66,7 +73,7 @@ async function doBuy(
         if (!num(balance.Boosts!.FishBag)) {
             balance.Boosts!.FishBag = ecoPrices.fishing.items.fishBagFirst;
         }
-        await save(balance);
+        await balance.save();
         return { message: `Bought fishing rod for ${fmt(cost)}.`, ok: true };
     }
 
@@ -98,7 +105,7 @@ async function doBuy(
         balance.Items!.Spinach = 0;
         balance.Items!.Strawberries = 0;
         balance.Items!.Lettuce = 0;
-        await save(balance);
+        await balance.save();
         return { message: `Bought farming tools for ${fmt(cost)}.`, ok: true };
     }
 
@@ -152,7 +159,7 @@ async function doBuy(
 
     spendBank(balance, totalCost);
     balance.Items![seed.key] = num(balance.Items![seed.key]) + addSeeds;
-    await save(balance);
+    await balance.save();
     return {
         message: `Bought \`${addSeeds}\` ${seed.name} for ${fmt(totalCost)}.`,
         ok: true,
@@ -160,7 +167,7 @@ async function doBuy(
 }
 
 async function doUpgrade(
-    balance: BalanceInterface,
+    balance: BalanceDoc,
     item: ShopItem
 ): Promise<{ ok: boolean; message: string }> {
     ensureBoosts(balance);
@@ -178,7 +185,7 @@ async function doUpgrade(
         }
         spendBank(balance, cost);
         balance.Boosts!.AutoDeposit = true;
-        await save(balance);
+        await balance.save();
         return {
             message: `Enabled Auto Deposit for ${fmt(cost)}. Heist wins now go straight to your bank.`,
             ok: true,
@@ -212,7 +219,7 @@ async function doUpgrade(
         },
     };
 
-    if (!(item in map)) {
+    if (!Object.hasOwn(map, item)) {
         return { message: 'Invalid upgrade option.', ok: false };
     }
     const target = map[item as keyof typeof map];
@@ -234,7 +241,7 @@ async function doUpgrade(
 
     spendBank(balance, cost);
     balance.Boosts![target.key] = Math.min(target.max, current + UPGRADE_STEP);
-    await save(balance);
+    await balance.save();
     return {
         message: `${target.name} upgraded for ${fmt(cost)}. New capacity: \`${num(balance.Boosts![target.key])}\`.`,
         ok: true,
@@ -242,7 +249,7 @@ async function doUpgrade(
 }
 
 async function doSell(
-    balance: BalanceInterface,
+    balance: BalanceDoc,
     item: ShopItem
 ): Promise<{ ok: boolean; message: string }> {
     ensureItems(balance);
@@ -321,7 +328,7 @@ async function doSell(
     }
 
     addBank(balance, sold.value);
-    await save(balance);
+    await balance.save();
     return { message: `Sold \`${sold.count}\` item(s) for ${fmt(sold.value)}.`, ok: true };
 }
 
@@ -408,7 +415,4 @@ function totalSeeds(balance: BalanceInterface) {
         num(balance.Items?.PotatoSeeds) +
         num(balance.Items?.TomatoSeeds)
     );
-}
-async function save(balance: BalanceInterface) {
-    await (balance as unknown as { save: () => Promise<void> }).save();
 }

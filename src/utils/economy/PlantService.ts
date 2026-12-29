@@ -1,13 +1,17 @@
 import type { BalanceInterface } from '../../mongo/Balance.js';
 import { ecoPrices } from './Config.js';
+import type { BalanceDoc } from './Profile.js';
 
 export type CropType = 'corn' | 'wheat' | 'potato' | 'tomato';
 
 export async function runPlantAction(
-    balance: BalanceInterface,
+    balance: BalanceDoc,
     type: CropType,
     amount: number
 ): Promise<{ ok: boolean; message: string }> {
+    if (!Number.isSafeInteger(amount) || amount < 1) {
+        return { message: 'Choose a positive whole number of seeds.', ok: false };
+    }
     ensureItems(balance);
     ensureBoosts(balance);
 
@@ -79,7 +83,7 @@ export async function runPlantAction(
         });
     }
     balance.Items![crop.seed] = seeds - amount;
-    await save(balance);
+    await balance.save();
 
     return {
         message: `Planted \`${amount}\` ${crop.label.toLowerCase()} seed${amount > 1 ? 's' : ''}. Plots: \`${balance.FarmPlot.length}\`/\`${plotCap}\`.`,
@@ -125,8 +129,4 @@ function ensureBoosts(balance: BalanceInterface) {
 
 function num(v: unknown): number {
     return Number(v ?? 0);
-}
-
-async function save(balance: BalanceInterface) {
-    await (balance as unknown as { save: () => Promise<void> }).save();
 }

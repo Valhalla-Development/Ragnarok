@@ -65,6 +65,15 @@ const Balance = new Schema({
     Weekly: { default: null, type: Number },
 });
 
+// Inventory saves may overlap across panels. Raw message payouts can create
+// profiles without a version, so the first save must match that state too.
+Balance.set('optimisticConcurrency', true);
+Balance.pre('save', function guardUnversionedProfile() {
+    if (!this.isNew && this.get('__v') === undefined) {
+        this.$where = { ...this.$where, __v: { $exists: false } };
+    }
+});
+
 // Supports guild-local rank counts and deterministic leaderboard pagination.
 Balance.index({ GuildId: 1, Total: -1, UserId: 1 });
 

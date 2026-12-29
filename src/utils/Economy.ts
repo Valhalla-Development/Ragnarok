@@ -31,6 +31,7 @@ import { handleBaltop } from './economy/Leaderboard.js';
 import { type CropType, runPlantAction } from './economy/PlantService.js';
 import { getOrCreateBalance } from './economy/Profile.js';
 import { runShopAction, type ShopItem, type ShopMode } from './economy/ShopService.js';
+import { RagnarokComponent } from './Util.js';
 
 export class Economy {
     homeButton: ButtonBuilder;
@@ -49,6 +50,7 @@ export class Economy {
     plantButton: ButtonBuilder;
     rows: ActionRowBuilder<ButtonBuilder>[] = [];
     homeContainer: ContainerBuilder | null = null;
+    private confirmationId?: string;
     private shopQuantity = 1;
     private shopMode: ShopMode = 'buy';
     private selectedShopItem: ShopItem | null = null;
@@ -197,6 +199,7 @@ export class Economy {
      */
     async home(interaction: CommandInteraction | ButtonInteraction) {
         this.game.cancel();
+        this.confirmationId = undefined;
         return await handleHome(interaction, this.getButtons());
     }
 
@@ -319,6 +322,11 @@ export class Economy {
         interaction: ButtonInteraction | StringSelectMenuInteraction,
         statusMessage: string | null = null
     ): Promise<void> {
+        const confirmationId = `economy_shop_confirm_${interaction.id}_${this.userId}`;
+        this.confirmationId = confirmationId;
+        if (!interaction.deferred) {
+            await interaction.deferUpdate();
+        }
         const balance = await getOrCreateBalance(interaction);
         const shopOptions = this.getShopOptionsForMode(balance);
         const hasShopOptions = shopOptions.length > 0;
@@ -406,7 +414,7 @@ export class Economy {
             .addActionRowComponents((row) =>
                 row.addComponents(
                     new ButtonBuilder()
-                        .setCustomId(`economy_shop_confirm_${this.userId}`)
+                        .setCustomId(confirmationId)
                         .setLabel(
                             this.shopMode === 'buy'
                                 ? 'Buy Now'
@@ -422,7 +430,9 @@ export class Economy {
                 )
             );
 
-        await this.render(interaction, container);
+        if (this.confirmationId === confirmationId) {
+            await this.render(interaction, container);
+        }
     }
 
     async processShopAction(
@@ -445,23 +455,25 @@ export class Economy {
     }
 
     async processShopConfirm(interaction: ButtonInteraction): Promise<void> {
-        if (!this.selectedShopItem) {
-            await this.shop(interaction, 'Pick an item first.');
+        const { selectedShopItem, shopMode, shopQuantity } = this;
+        if (!(selectedShopItem && this.consumeConfirmation(interaction))) {
+            await RagnarokComponent(
+                interaction,
+                'Info',
+                'Use the latest shop selection to confirm.',
+                true
+            );
             return;
         }
+        await interaction.deferUpdate();
         const balance = await getOrCreateBalance(interaction);
-        const result = await runShopAction(
-            balance,
-            this.shopMode,
-            this.selectedShopItem,
-            this.shopQuantity
-        );
+        const result = await runShopAction(balance, shopMode, selectedShopItem, shopQuantity);
         await this.shop(interaction, `${result.ok ? '✅' : '⛔'} ${result.message}`);
     }
 
     async setShopQuantity(interaction: StringSelectMenuInteraction, value: string): Promise<void> {
         const qty = Number(value);
-        this.shopQuantity = Number.isFinite(qty) && qty > 0 ? qty : 1;
+        this.shopQuantity = [1, 5, 10].includes(qty) ? qty : 1;
         await this.shop(interaction);
     }
 
@@ -475,6 +487,11 @@ export class Economy {
         interaction: ButtonInteraction | StringSelectMenuInteraction,
         statusMessage: string | null = null
     ): Promise<void> {
+        const confirmationId = `economy_plant_confirm_${interaction.id}_${this.userId}`;
+        this.confirmationId = confirmationId;
+        if (!interaction.deferred) {
+            await interaction.deferUpdate();
+        }
         const balance = await getOrCreateBalance(interaction);
         const maxPlantable = this.getMaxPlantable(balance, this.selectedCrop);
         const amountOptions = this.getPlantAmountOptions(maxPlantable);
@@ -536,7 +553,7 @@ export class Economy {
             .addActionRowComponents((row) =>
                 row.addComponents(
                     new ButtonBuilder()
-                        .setCustomId(`economy_plant_confirm_${this.userId}`)
+                        .setCustomId(confirmationId)
                         .setLabel('Plant Now')
                         .setStyle(ButtonStyle.Success)
                         .setDisabled(maxPlantable <= 0),
@@ -546,7 +563,9 @@ export class Economy {
                 )
             );
 
-        await this.render(interaction, container);
+        if (this.confirmationId === confirmationId) {
+            await this.render(interaction, container);
+        }
     }
 
     async setPlantCrop(interaction: StringSelectMenuInteraction, crop: CropType): Promise<void> {
@@ -556,25 +575,44 @@ export class Economy {
 
     async setPlantAmount(interaction: StringSelectMenuInteraction, amount: string): Promise<void> {
         const value = Number(amount);
-        this.selectedPlantAmount = Number.isFinite(value) && value > 0 ? value : 1;
+        this.selectedPlantAmount = Number.isSafeInteger(value) && value > 0 ? value : 1;
         await this.plant(interaction);
     }
 
     async processPlant(interaction: ButtonInteraction): Promise<void> {
+        if (!this.consumeConfirmation(interaction)) {
+            await RagnarokComponent(
+                interaction,
+                'Info',
+                'Use the latest planting selection to confirm.',
+                true
+            );
+            return;
+        }
+        const { selectedCrop, selectedPlantAmount } = this;
+        await interaction.deferUpdate();
         const balance = await getOrCreateBalance(interaction);
-        const result = await runPlantAction(balance, this.selectedCrop, this.selectedPlantAmount);
+        const result = await runPlantAction(balance, selectedCrop, selectedPlantAmount);
         await this.plant(interaction, `${result.ok ? '✅' : '⛔'} ${result.message}`);
+    }
+
+    // Consume the exact button that was displayed before starting any asynchronous work.
+    private consumeConfirmation(interaction: ButtonInteraction): boolean {
+        if (!this.confirmationId || interaction.customId !== this.confirmationId) {
+            return false;
+        }
+        this.confirmationId = undefined;
+        return true;
     }
 
     private async render(
         interaction: ButtonInteraction | StringSelectMenuInteraction,
         container: ContainerBuilder
     ): Promise<void> {
-        await interaction.deferReply();
-        await interaction.deleteReply();
-        await interaction.message?.edit({
+        await interaction.editReply({
+            allowedMentions: { parse: [] },
             components: [container],
-            files: [],
+            attachments: [],
             flags: MessageFlags.IsComponentsV2,
         });
     }
