@@ -1,19 +1,19 @@
 import { Category } from '@discordx/utilities';
+import axios from 'axios';
 import {
-    AttachmentBuilder,
     ButtonBuilder,
     type ButtonInteraction,
     ButtonStyle,
     type CommandInteraction,
     ContainerBuilder,
-    MediaGalleryBuilder,
-    MediaGalleryItemBuilder,
+    escapeMarkdown,
     MessageFlags,
-    SeparatorSpacingSize,
     TextDisplayBuilder,
 } from 'discord.js';
 import { ButtonComponent, Discord, Slash } from 'discordx';
-import RedditImageFetcher from 'reddit-image-fetcher';
+import { z } from 'zod';
+import { version } from '../../../package.json' with { type: 'json' };
+import { log } from '../../utils/Console.js';
 import { RagnarokComponent } from '../../utils/Util.js';
 
 const subreddits = [
@@ -26,140 +26,117 @@ const subreddits = [
     'funny',
 ];
 
-async function getMeme() {
-    return await RedditImageFetcher.fetch({
-        subreddit: subreddits,
-        total: 1,
-        type: 'custom',
-    });
-}
+const imagePost = z.object({
+    id: z.string().regex(/^[a-z0-9]+$/i),
+    over_18: z.literal(false),
+    spoiler: z.literal(false).optional(),
+    title: z.string().trim().min(1),
+    ups: z.number(),
+    url: z
+        .string()
+        .regex(
+            /^https:\/\/(?:i\.redd\.it|i\.imgur\.com)\/[a-z0-9_-]+\.(?:jpg|jpeg|png|gif|webp)$/i
+        ),
+});
 
-async function getNewMeme() {
-    return await RedditImageFetcher.fetch({
-        subreddit: subreddits,
-        total: 25,
-        type: 'custom',
-    });
-}
+const listingEntry = z.object({ data: imagePost });
+
+type ImagePost = z.infer<typeof imagePost>;
 
 @Discord()
 @Category('Fun')
 export class Meme {
-    /**
-     * Fetches a random meme from several subreddits
-     * @param interaction - The command interaction.
-     */
-    @Slash({ description: 'Fetches a random meme from several subreddits' })
-    async meme(interaction: CommandInteraction): Promise<void> {
-        const meme = await getMeme();
+    private readonly posts: ImagePost[] = [];
+    private loading?: Promise<void>;
+    private expiresAt = 0;
 
-        const title =
-            meme[0].title.length >= 256 ? `${meme[0].title.slice(0, 253)}...` : meme[0].title;
+    /** Share one bounded listing across simultaneous requests. Never download post URLs. */
+    private async loadPosts() {
+        const subreddit = subreddits[Math.floor(Math.random() * subreddits.length)];
+        try {
+            const { data } = await axios.get<unknown>(`https://api.reddit.com/r/${subreddit}/hot`, {
+                headers: { 'User-Agent': `Ragnarok/${version} (Discord bot)` },
+                maxContentLength: 2_000_000,
+                params: { limit: 50, raw_json: 1 },
+                timeout: 8000,
+            });
+            const listing = z
+                .object({ data: z.object({ children: z.array(z.unknown()) }) })
+                .parse(data);
+            for (const child of listing.data.children) {
+                const result = listingEntry.safeParse(child);
+                if (result.success) {
+                    this.posts.push(result.data.data);
+                }
+            }
+            this.expiresAt = Date.now() + 120_000;
+        } catch {
+            log.warn('Could not load a Reddit image listing.');
+        }
+    }
 
-        const header = new TextDisplayBuilder().setContent(
-            [
-                '# 😂 Random Meme',
-                `> **[${title}](${meme[0].postLink})**`,
-                `> 👍 **Upvotes:** \`${meme[0].upvotes}\``,
-            ].join('\n')
-        );
+    private async show(interaction: CommandInteraction | ButtonInteraction) {
+        if (this.expiresAt <= Date.now()) {
+            this.posts.length = 0;
+        }
+        if (!this.posts.length) {
+            this.loading ??= this.loadPosts().finally(() => {
+                this.loading = undefined;
+            });
+            await this.loading;
+        }
+        const [post] = this.posts.splice(Math.floor(Math.random() * this.posts.length), 1);
+        if (!post) {
+            const content = 'No images are available right now. Try again in a moment.';
+            if (interaction.isButton()) {
+                await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
+            } else {
+                await interaction.editReply({ content });
+            }
+            return;
+        }
 
-        const nextButton = new ButtonBuilder()
-            .setLabel('Next Meme')
-            .setStyle(ButtonStyle.Primary)
-            .setCustomId(`nextMeme_${interaction.user.id}`);
-
+        const title = escapeMarkdown(post.title.slice(0, 256)).replaceAll(']', '\\]');
         const container = new ContainerBuilder()
-            .addTextDisplayComponents(header)
-            .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Small))
-            .addActionRowComponents((row) => row.addComponents(nextButton));
-
-        const imageSection = new MediaGalleryBuilder().addItems(
-            new MediaGalleryItemBuilder().setURL(meme[0].image)
-        );
-
-        container
-            .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Small))
-            .addMediaGalleryComponents(imageSection);
-
-        await interaction.reply({
+            .addTextDisplayComponents(
+                new TextDisplayBuilder().setContent(
+                    `# 😂 Random Meme\n**[${title}](https://redd.it/${post.id})**\n👍 ${post.ups.toLocaleString('en')} upvotes`
+                )
+            )
+            .addMediaGalleryComponents((gallery) =>
+                gallery.addItems((item) => item.setURL(post.url))
+            )
+            .addActionRowComponents((row) =>
+                row.addComponents(
+                    new ButtonBuilder()
+                        .setLabel('Next Meme')
+                        .setStyle(ButtonStyle.Primary)
+                        .setCustomId(`nextMeme_${interaction.user.id}`)
+                )
+            );
+        await interaction.editReply({
+            allowedMentions: { parse: [] },
+            attachments: [],
             components: [container],
             flags: MessageFlags.IsComponentsV2,
         });
     }
 
-    /**
-     * Fetch the next meme
-     * @param interaction - The command interaction.
-     * @param client - The Discord client.
-     */
+    /** Fetch a random meme from several subreddits. */
+    @Slash({ description: 'Browse random memes from Reddit.' })
+    async meme(interaction: CommandInteraction): Promise<void> {
+        await interaction.deferReply();
+        await this.show(interaction);
+    }
+
+    /** Keep the last image visible if the next listing is unavailable. */
     @ButtonComponent({ id: /^nextMeme_(\d+)$/ })
     async buttonInteraction(interaction: ButtonInteraction) {
-        const button = interaction.customId.split('_');
-
-        if (interaction.user.id !== button[1]) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Only the command executor can load the next meme.',
-                true
-            );
+        if (interaction.customId !== `nextMeme_${interaction.user.id}`) {
+            await RagnarokComponent(interaction, 'Info', 'Start your own list with `/meme`.', true);
             return;
         }
-
-        await interaction.deferReply();
-        await interaction.deleteReply();
-
-        const newMemes = await getNewMeme();
-
-        // Pick a random meme
-        const randomMeme = newMemes[Math.floor(Math.random() * newMemes.length)];
-
-        // Remove the used meme from the list
-        newMemes.splice(newMemes.indexOf(randomMeme), 1);
-
-        const title =
-            randomMeme.title.length >= 256
-                ? `${randomMeme.title.slice(0, 253)}...`
-                : randomMeme.title;
-
-        const header = new TextDisplayBuilder().setContent(
-            [
-                '# 😂 Random Meme',
-                `> **[${title}](${randomMeme.postLink})**`,
-                `> 👍 **Upvotes:** \`${randomMeme.upvotes}\``,
-            ].join('\n')
-        );
-
-        const container = new ContainerBuilder().addTextDisplayComponents(header);
-
-        // If there are no more memes, remove the button
-        if (newMemes.length > 0) {
-            const nextButton = new ButtonBuilder()
-                .setLabel('Next Meme')
-                .setStyle(ButtonStyle.Primary)
-                .setCustomId(`nextMeme_${interaction.user.id}`);
-
-            container
-                .addSeparatorComponents((separator) =>
-                    separator.setSpacing(SeparatorSpacingSize.Small)
-                )
-                .addActionRowComponents((row) => row.addComponents(nextButton));
-        }
-
-        const response = await fetch(randomMeme.image);
-        const buffer = Buffer.from(await response.arrayBuffer());
-        const attachment = new AttachmentBuilder(buffer, { name: 'meme.png' });
-        container.addMediaGalleryComponents(
-            new MediaGalleryBuilder().addItems(
-                new MediaGalleryItemBuilder().setURL('attachment://meme.png')
-            )
-        );
-
-        await interaction.message.edit({
-            components: [container],
-            files: [attachment],
-            flags: MessageFlags.IsComponentsV2,
-        });
+        await interaction.deferUpdate();
+        await this.show(interaction);
     }
 }
