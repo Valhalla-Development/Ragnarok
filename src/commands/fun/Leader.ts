@@ -1,121 +1,93 @@
 import { Category } from '@discordx/utilities';
-import {
-    type CommandInteraction,
-    ContainerBuilder,
-    type Guild,
-    SeparatorSpacingSize,
-    TextDisplayBuilder,
-} from 'discord.js';
-import { Discord, Slash } from 'discordx';
+import { ApplicationCommandOptionType, type CommandInteraction } from 'discord.js';
+import { Discord, Slash, SlashOption } from 'discordx';
 import Level from '../../mongo/Level.js';
 import LevelConfig from '../../mongo/LevelConfig.js';
-import { paginationComponentsV2, RagnarokComponent } from '../../utils/Util.js';
+import { paginationComponentsV2, RagnarokComponent, RagnarokContainer } from '../../utils/Util.js';
+
+const pageSize = 10;
+const medals = ['🥇', '🥈', '🥉'];
 
 @Discord()
 @Category('Fun')
 export class Leader {
-    private static readonly USERS_PER_PAGE: number = 10;
-
-    private async buildPageContainer(
-        guild: Guild,
-        allUsers: Array<{ UserId: string; Level: number; Xp: number }>,
-        pageIndex: number
-    ): Promise<ContainerBuilder> {
-        const totalPages = Math.max(1, Math.ceil(allUsers.length / Leader.USERS_PER_PAGE));
-        const clampedPage = Math.min(Math.max(0, pageIndex), totalPages - 1);
-        const start = clampedPage * Leader.USERS_PER_PAGE;
-        const pageUsers = allUsers.slice(start, start + Leader.USERS_PER_PAGE);
-
-        let leaderboardContent = '';
-
-        await Promise.all(
-            pageUsers.map(async (data, index) => {
-                const globalIndex = start + index;
-
-                let fetchUser = guild.members.cache.get(data.UserId);
-
-                if (!fetchUser) {
-                    try {
-                        fetchUser = await guild.members.fetch(data.UserId);
-                    } catch {
-                        // Do nothing because I am a monster
-                    }
-                }
-
-                if (fetchUser) {
-                    const medal =
-                        globalIndex === 0
-                            ? '🥇'
-                            : globalIndex === 1
-                              ? '🥈'
-                              : globalIndex === 2
-                                ? '🥉'
-                                : '🔹';
-                    leaderboardContent += `${medal} **#${globalIndex + 1}** ${fetchUser}\n`;
-                    leaderboardContent += `\u3000\u3000📊 Level \`${data.Level}\` • ⚡ XP \`${data.Xp.toLocaleString('en')}\`\n\n`;
-                }
-            })
-        );
-
-        const header = new TextDisplayBuilder().setContent(
-            [
-                '# 🏆 Leaderboard',
-                '',
-                totalPages > 1 ? `> Page: ${clampedPage + 1}/${totalPages}` : '',
-            ].join('\n')
-        );
-
-        const container = new ContainerBuilder()
-            .addTextDisplayComponents(header)
-            .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Small))
-            .addTextDisplayComponents(
-                new TextDisplayBuilder().setContent(leaderboardContent.trim())
-            );
-
-        return container;
-    }
-
-    /**
-     * Displays the leaderboard for the level system
-     * @param interaction - The command interaction.
-     * @param client - The Discord client.
-     */
-    @Slash({ description: 'Displays the leaderboard for the level system' })
-    async leader(interaction: CommandInteraction): Promise<void> {
-        const levelDb = await LevelConfig.findOne({ GuildId: interaction.guild!.id });
-
-        if (levelDb) {
+    /** Load a single page at a time. Resolve ties consistently with the level card. */
+    @Slash({ description: 'Browse server XP rankings or jump to your place.' })
+    async leader(
+        @SlashOption({
+            description: 'Open the page containing your rank',
+            name: 'mine',
+            type: ApplicationCommandOptionType.Boolean,
+        })
+        mine: boolean | undefined,
+        interaction: CommandInteraction
+    ): Promise<void> {
+        await interaction.deferReply();
+        const guildId = interaction.guild!.id;
+        const filter = { GuildId: guildId };
+        if (await LevelConfig.exists(filter)) {
             await RagnarokComponent(
                 interaction,
-                'Error',
-                'The level system is disabled for this guild.',
-                true
+                'Info',
+                'The level system is disabled for this server.'
             );
             return;
         }
 
-        const allUsers = await Level.find({ GuildId: interaction.guild!.id }).sort({ Xp: -1 });
-        const mappedUsers = allUsers.map((row) => ({
-            Level: Number(row.Level ?? 0),
-            UserId: row.UserId ?? '',
-            Xp: Number(row.Xp ?? 0),
-        }));
-
-        if (!allUsers || allUsers.length === 0) {
+        const count = await Level.countDocuments(filter);
+        if (!count) {
             await RagnarokComponent(
                 interaction,
-                'Error',
-                'No level data found for this guild.',
-                true
+                'XP rankings',
+                'Start chatting to earn your first XP.'
             );
             return;
         }
 
-        const totalPages = Math.max(1, Math.ceil(mappedUsers.length / Leader.USERS_PER_PAGE));
+        const userId = interaction.user.id;
+        const totalPages = Math.ceil(count / pageSize);
+        let initialPage = 0;
+        if (mine) {
+            const score = await Level.findOne(
+                { IdJoined: `${userId}-${guildId}` },
+                { Xp: 1 }
+            ).lean();
+            if (score) {
+                const xp = score.Xp ?? 0;
+                const ahead = await Level.countDocuments({
+                    GuildId: guildId,
+                    $or: [{ Xp: { $gt: xp } }, { Xp: xp, UserId: { $lt: userId } }],
+                });
+                initialPage = Math.floor(ahead / pageSize);
+            }
+        }
+
         await paginationComponentsV2(
             interaction,
-            async (page) => this.buildPageContainer(interaction.guild!, mappedUsers, page),
-            totalPages
+            async (page) => {
+                const start = page * pageSize;
+                const rows = await Level.find(filter, { _id: 0, Level: 1, UserId: 1, Xp: 1 })
+                    .sort({ Xp: -1, UserId: 1 })
+                    .skip(start)
+                    .limit(pageSize)
+                    .lean();
+                const lines = rows.map((row, index) => {
+                    const rank = start + index;
+                    const name = row.UserId ? `<@${row.UserId}>` : 'Unknown player';
+                    const marker = row.UserId === userId ? ' **(you)**' : '';
+                    return `${medals[rank] ?? '🔹'} **#${rank + 1}** ${name}${marker} · Level ${row.Level ?? 0} · ${(row.Xp ?? 0).toLocaleString('en')} XP`;
+                });
+                return RagnarokContainer(
+                    '🏆 XP rankings',
+                    [
+                        `Page ${page + 1} of ${totalPages} · ${count.toLocaleString('en')} ranked`,
+                        '',
+                        lines.join('\n') || 'This page is now empty.',
+                    ].join('\n')
+                );
+            },
+            totalPages,
+            { initialPage }
         );
     }
 }

@@ -15,7 +15,6 @@ import {
     type CommandInteraction,
     ContainerBuilder,
     codeBlock,
-    type GuildMember,
     type Interaction,
     type Message,
     MessageFlags,
@@ -38,7 +37,7 @@ import LevelConfig from '../mongo/LevelConfig.js';
 import { log } from './Console.js';
 import { ecoPrices } from './economy/Config.js';
 
-const xpCooldown = new Set();
+const xpCooldown = new Set<string>();
 const xpCooldownSeconds = 60;
 
 function getPerMessagePayout(): number {
@@ -447,13 +446,17 @@ export async function paginationComponentsV2(
             // Put nav buttons "inside" the V2 container (not as a separate top-level row)
             page.addActionRowComponents((row) => row.addComponents(prev, home, next));
         }
-        return { components: [page], flags: MessageFlags.IsComponentsV2 as number };
+        return {
+            allowedMentions: { parse: [] },
+            components: [page],
+            flags: MessageFlags.IsComponentsV2 as number,
+        };
     };
 
     // Initial render + acquire message to collect from
     let message: Message;
+    let payload = await render();
     if (interaction.isButton()) {
-        const payload = await render();
         // Button interactions must be acknowledged. Prefer updating the original message;
         // fall back to editing if this interaction was already acknowledged elsewhere.
         if (interaction.deferred || interaction.replied) {
@@ -462,8 +465,9 @@ export async function paginationComponentsV2(
             await interaction.update(payload);
         }
         ({ message } = interaction);
+    } else if (interaction.deferred || interaction.replied) {
+        message = await interaction.editReply(payload);
     } else {
-        const payload = await render();
         const resp = await interaction.reply({ ...payload, withResponse: true });
         const msg = resp.resource?.message;
         if (!msg) {
@@ -478,9 +482,7 @@ export async function paginationComponentsV2(
     }
 
     const filter = (i: Interaction) =>
-        i.isButton() &&
-        [idPrev, idHome, idNext].includes(i.customId) &&
-        i.user.id === interaction.user.id;
+        i.isButton() && [idPrev, idHome, idNext].includes(i.customId);
 
     const collector = message.createMessageComponentCollector({
         filter,
@@ -519,101 +521,122 @@ export async function paginationComponentsV2(
         return walk(msg.components as unknown[]);
     };
 
-    collector.on('collect', async (b) => {
-        collector.resetTimer();
-
-        if (b.customId === idPrev) {
-            currentPage = clamp(currentPage - 1);
-        } else if (b.customId === idNext) {
-            currentPage = clamp(currentPage + 1);
-        } else if (b.customId === idHome) {
-            currentPage = 0;
+    let loading = false;
+    collector.on('collect', async (button) => {
+        if (button.user.id !== interaction.user.id) {
+            await button
+                .reply({
+                    content: 'Run this command yourself to browse the pages.',
+                    flags: MessageFlags.Ephemeral,
+                })
+                .catch(() => null);
+            return;
         }
 
-        const payload = await render();
-        await b.update(payload);
+        if (loading) {
+            await button.deferUpdate().catch(() => null);
+            return;
+        }
+        loading = true;
+        collector.resetTimer();
+        const previousPage = currentPage;
+        try {
+            await button.deferUpdate();
+            currentPage =
+                button.customId === idHome
+                    ? 0
+                    : clamp(currentPage + (button.customId === idNext ? 1 : -1));
+            const nextPage = await render();
+            if (!collector.ended) {
+                await button.editReply(nextPage);
+                payload = nextPage;
+            }
+        } catch (error) {
+            currentPage = previousPage;
+            log.warn('Could not update the requested page', error);
+        } finally {
+            loading = false;
+        }
     });
 
     collector.on('end', async () => {
         const latest = await message.fetch().catch(() => null);
-        if (!latest) {
-            return;
-        }
-        if (!isPaginatorStillActive(latest)) {
+        if (!(latest && isPaginatorStillActive(latest))) {
             return;
         }
 
+        // Disable only this session's navigation. Rendering again resets button state
+        // and can replace the page with different results after the timeout.
         prev.setDisabled(true);
         home.setDisabled(true);
         next.setDisabled(true);
-
-        const payload = await render();
-        await latest.edit(payload);
+        await latest.edit(payload).catch((error) => log.warn('Could not retire navigation', error));
     });
 }
 
 export async function updateLevel(interaction: Message | CommandInteraction) {
-    if (
-        !(interaction.guild && interaction.channel) ||
-        interaction.channel.type !== ChannelType.GuildText
-    ) {
+    const { guild, channel } = interaction;
+    if (!guild || channel?.type !== ChannelType.GuildText) {
         return;
     }
 
+    const user = 'author' in interaction ? interaction.author : interaction.user;
+    if (user.bot) {
+        return;
+    }
+    const key = `${user.id}-${guild.id}`;
+    if (xpCooldown.has(key)) {
+        return;
+    }
+
+    // Reserve before database work so simultaneous commands and messages share one award.
+    xpCooldown.add(key);
+    let awarded = false;
     try {
-        const member = interaction.member as GuildMember;
-
-        if (xpCooldown.has(member.id)) {
-            return;
-        }
-
-        const levelDb = await LevelConfig.findOne({ GuildId: interaction.guild.id });
-
         const xpAdd = Math.floor(Math.random() * 11 + 15);
         const score = await Level.findOneAndUpdate(
-            { IdJoined: `${member.id}-${interaction.guild.id}` },
+            { IdJoined: key },
             {
                 $inc: { Xp: xpAdd },
-                $setOnInsert: { GuildId: interaction.guild.id, Level: 0, UserId: member.id },
+                $setOnInsert: { GuildId: guild.id, Level: 0, UserId: user.id },
             },
             { returnDocument: 'after', upsert: true }
         ).exec();
-
-        const currentLevel = Number(score.Level ?? 0);
-        const currentXp = Number(score.Xp ?? 0);
-        const nxtLvl =
-            (5 / 6) *
-            (currentLevel + 1) *
-            (2 * (currentLevel + 1) * (currentLevel + 1) + 27 * (currentLevel + 1) + 91);
-
-        if (nxtLvl <= currentXp) {
-            score.Level = currentLevel + 1;
-
-            await score.save();
-
-            if (
-                !levelDb &&
-                interaction.channel
-                    .permissionsFor(interaction.guild.members.me!)
-                    .has(PermissionsBitField.Flags.SendMessages)
-            ) {
-                interaction.channel
-                    .send({
-                        allowedMentions: { parse: [] },
-                        content: `${interaction.member} has reached level **${score.Level}**!`,
-                    })
-                    .then((m) => deletableCheck(m, 10_000));
-            }
-        }
-
+        awarded = true;
         if ('author' in interaction) {
-            await awardPerMessagePayout(interaction as Message, member.id);
+            await awardPerMessagePayout(interaction, user.id).catch((error) =>
+                log.error('Failed to credit message payout', error)
+            );
         }
 
-        xpCooldown.add(member.id);
-        setTimeout(() => xpCooldown.delete(member.id), xpCooldownSeconds * 1000);
+        const level = (score.Level ?? 0) + 1;
+        const threshold = (5 / 6) * level * (2 * level * level + 27 * level + 91);
+        if ((score.Xp ?? 0) < threshold) {
+            return;
+        }
+
+        score.Level = level;
+        await score.save();
+        const me = guild.members.me;
+        if (
+            me &&
+            channel.permissionsFor(me).has(PermissionsBitField.Flags.SendMessages) &&
+            !(await LevelConfig.exists({ GuildId: guild.id }))
+        ) {
+            const announcement = await channel.send({
+                allowedMentions: { parse: [] },
+                content: `${user} has reached level **${level}**!`,
+            });
+            deletableCheck(announcement, 10_000);
+        }
     } catch (error) {
         log.error('Failed to update level', error);
+    } finally {
+        if (awarded) {
+            setTimeout(() => xpCooldown.delete(key), xpCooldownSeconds * 1000).unref();
+        } else {
+            xpCooldown.delete(key);
+        }
     }
 }
 

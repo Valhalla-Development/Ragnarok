@@ -11,4 +11,7 @@ const Level = new Schema({
     Xp: { default: null, type: Number },
 });
 
+// The leaderboard and rank card use the same ordering for tied scores.
+Level.index({ GuildId: 1, Xp: -1, UserId: 1 });
+
 export default model('Level', Level, 'Level');

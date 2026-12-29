@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { Category } from '@discordx/utilities';
 import { createCanvas, loadImage } from 'canvas';
@@ -7,6 +6,7 @@ import {
     AttachmentBuilder,
     type CommandInteraction,
     type GuildMember,
+    type User,
 } from 'discord.js';
 import { Discord, Slash, SlashOption } from 'discordx';
 // @ts-expect-error no type file available for this package
@@ -14,34 +14,36 @@ import abbreviate from 'number-abbreviate';
 // @ts-expect-error no type file available for this package
 import converter from 'number-to-words-en';
 import Level from '../../mongo/Level.js';
-import { log } from '../../utils/Console.js';
 import { color, RagnarokComponent } from '../../utils/Util.js';
 
 @Discord()
 @Category('Fun')
 export class LevelCommand {
     /**
-     * View users level
+     * View a member’s level and server rank
      * @param interaction - The command interaction.
-     * @param user - Optional user to lookuo
-     * @param client - The Discord client.
+     * @param user - Optional member to look up
      */
-    @Slash({ description: 'View users level' })
+    @Slash({ description: 'View a member’s level and server rank' })
     async level(
         @SlashOption({
-            description: 'Users level to check',
+            description: 'Member to look up',
             name: 'user',
             required: false,
             type: ApplicationCommandOptionType.User,
         })
-        user: GuildMember | null,
+        user: GuildMember | User | null,
         interaction: CommandInteraction
     ): Promise<void> {
+        await LevelCommand.showCard(interaction, user ?? interaction.member);
+    }
+
+    static async showCard(
+        interaction: CommandInteraction,
+        member: CommandInteraction['member'] | User
+    ): Promise<void> {
         await interaction.deferReply();
-
-        const member = user || (interaction.member as GuildMember | null);
-
-        if (!member) {
+        if (!(member && 'displayHexColor' in member)) {
             await RagnarokComponent(interaction, 'Error', 'Could not find member.', true);
             return;
         }
@@ -69,13 +71,13 @@ export class LevelCommand {
         const toLevel = Math.floor(nxtLvlXp - currentxpLvl);
         const inLevel = Math.floor(xp - currentxpLvl);
         const xpLevel = `${abbreviate(inLevel, 2)}/${abbreviate(toLevel, 2)} XP`;
-        const xpPercent = (inLevel / toLevel) * 100;
+        const xpPercent = Math.max(0, Math.min(100, (inLevel / toLevel) * 100));
 
-        const getRank = await Level.find({ GuildId: interaction.guild!.id }).sort({ Xp: -1 });
-        const filterRank = getRank.find(
-            (b) => b.IdJoined === `${member.id}-${interaction.guild!.id}`
-        );
-        const rankPos = converter.toOrdinal(getRank.indexOf(filterRank!) + 1);
+        const ahead = await Level.countDocuments({
+            GuildId: interaction.guild!.id,
+            $or: [{ Xp: { $gt: xp } }, { Xp: xp, UserId: { $lt: member.id } }],
+        });
+        const rankPos = converter.toOrdinal(ahead + 1);
 
         const canvas = createCanvas(934, 282);
         const ctx = canvas.getContext('2d');
@@ -107,9 +109,9 @@ export class LevelCommand {
         //     }
         // }
 
-        const image = readFileSync(path.join(process.cwd(), 'assets/canvas/images/Level.png'));
-
-        const background = await loadImage(image);
+        const background = await loadImage(
+            path.join(process.cwd(), 'assets/canvas/images/Level.png')
+        );
         ctx.drawImage(background, 0, 0, canvas.width, canvas.height);
 
         ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
@@ -362,9 +364,11 @@ export class LevelCommand {
         ctx.fill();
         ctx.save();
 
-        const attachment = new AttachmentBuilder(canvas.toBuffer(), { name: 'level.jpg' });
-        interaction
-            .editReply({ files: [attachment] })
-            .catch((err) => log.error('Failed to send level card', err));
+        const attachment = new AttachmentBuilder(canvas.toBuffer(), {
+            name: 'level.png',
+        }).setDescription(
+            `${member.displayName} · Rank #${ahead + 1} · Level ${level} · ${xp.toLocaleString('en')} XP`
+        );
+        await interaction.editReply({ files: [attachment] });
     }
 }
