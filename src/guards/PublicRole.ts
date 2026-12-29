@@ -1,4 +1,5 @@
 import { type GuildMember, PermissionFlagsBits, PermissionsBitField, type Role } from 'discord.js';
+import { config } from '../config/Config.js';
 
 const staffPermissions = new PermissionsBitField([
     PermissionFlagsBits.Administrator,
@@ -29,6 +30,7 @@ export function isPublicRole(role: Role | undefined, moderator?: GuildMember): r
     if (
         !role ||
         role.id === role.guild.id ||
+        config.AI_STAFF_ROLE_IDS.includes(role.id) ||
         !role.guild.members.me ||
         !role.editable ||
         role.permissions.any(staffPermissions)

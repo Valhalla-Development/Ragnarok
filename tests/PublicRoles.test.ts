@@ -1,9 +1,12 @@
 import './Environment.js';
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { ChannelType, Collection, ComponentType, PermissionsBitField } from 'discord.js';
+import { AddRole } from '../src/commands/moderation/AddRole.js';
 import { Config } from '../src/commands/moderation/Config.js';
 import { RoleMenuCommand } from '../src/commands/moderation/RoleMenu.js';
+import { config } from '../src/config/Config.js';
 import { isPublicRole } from '../src/guards/PublicRole.js';
+import { UserHasPerm } from '../src/guards/UserHasPerm.js';
 import AutoRole from '../src/mongo/AutoRole.js';
 import RoleMenu from '../src/mongo/RoleMenu.js';
 
@@ -131,4 +134,42 @@ test('posting a menu updates only its address and omits unavailable roles', asyn
     });
     expect(JSON.stringify(channel.send.mock.calls)).toContain('rm:333');
     expect(JSON.stringify(channel.send.mock.calls)).not.toContain('rm:777');
+});
+
+test('channel overrides alone do not authorize server-wide role management', async () => {
+    const permissions = [PermissionsBitField.Flags.ManageRoles];
+    const guard = UserHasPerm(permissions);
+    const interaction = {
+        inCachedGuild: () => true,
+        member: { permissions: new PermissionsBitField() },
+        memberPermissions: new PermissionsBitField(permissions),
+        reply: mock(),
+    };
+    const next = mock();
+    await guard(interaction, {}, next, {});
+    expect(next).not.toHaveBeenCalled();
+    interaction.member.permissions.add(permissions);
+    await guard(interaction, {}, next, {});
+    expect(next).toHaveBeenCalledTimes(1);
+});
+
+test('AI staff roles cannot be offered publicly or granted by non-staff moderators', async () => {
+    const original = config.AI_STAFF_ROLE_IDS;
+    const control = roleInteraction();
+    const user = { id: control.guild.ownerId };
+    const interaction = { ...control, user, reply: mock() };
+    const target = { id: '999', roles: { cache: new Collection(), add: mock() } };
+    try {
+        config.AI_STAFF_ROLE_IDS = [control.role.id, '555'];
+        expect(isPublicRole(control.role)).toBe(false);
+        const command = new AddRole();
+        await command.addrole(target, control.role, interaction);
+        expect(target.roles.add).not.toHaveBeenCalled();
+        expect(JSON.stringify(interaction.reply.mock.calls)).toContain('Only AI staff');
+        interaction.member.roles.cache.set('555', {});
+        await command.addrole(target, control.role, interaction);
+        expect(target.roles.add).toHaveBeenCalledTimes(1);
+    } finally {
+        config.AI_STAFF_ROLE_IDS = original;
+    }
 });

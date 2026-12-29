@@ -9,8 +9,10 @@ import {
     type User,
 } from 'discord.js';
 import { Discord, Guard, Slash, SlashOption } from 'discordx';
+import { config } from '../../config/Config.js';
 import { BotHasPerm } from '../../guards/BotHasPerm.js';
 import { UserHasPerm } from '../../guards/UserHasPerm.js';
+import { isAIStaff } from '../../utils/ai/Client.js';
 import { log } from '../../utils/Console.js';
 import { RagnarokComponent } from '../../utils/Util.js';
 
@@ -80,6 +82,20 @@ export class AddRole {
                     interaction,
                     'Error',
                     'Choose a role below your highest role that grants only permissions you hold.',
+                    true
+                );
+                return;
+            }
+
+            // AI staff privileges are independent of Discord's permission hierarchy.
+            if (
+                config.AI_STAFF_ROLE_IDS.includes(role.id) &&
+                !isAIStaff([...interaction.member.roles.cache.keys()], interaction.user.id)
+            ) {
+                await RagnarokComponent(
+                    interaction,
+                    'Error',
+                    'Only AI staff can assign an AI staff role.',
                     true
                 );
                 return;

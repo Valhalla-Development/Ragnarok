@@ -28,7 +28,7 @@ import {
     Slash,
 } from 'discordx';
 import { isPublicRole } from '../../guards/PublicRole.js';
-import { UserHasPerm } from '../../guards/UserHasPerm.js';
+import { canManageGuildRoles, UserHasPerm } from '../../guards/UserHasPerm.js';
 import AdsProtection from '../../mongo/AdsProtection.js';
 import AutoRole from '../../mongo/AutoRole.js';
 import BirthdayConfig from '../../mongo/BirthdayConfig.js';
@@ -142,7 +142,7 @@ const configControl: GuardFunction<CommandInteraction | MessageComponentInteract
         if (
             (interaction.customId.startsWith('cfg:autorole:') ||
                 interaction.customId.startsWith('cfg:rolemenu:')) &&
-            !interaction.memberPermissions?.has(PermissionsBitField.Flags.ManageRoles)
+            !canManageGuildRoles(interaction)
         ) {
             await interaction.reply({
                 content: 'You need Manage Roles to configure public roles.',
