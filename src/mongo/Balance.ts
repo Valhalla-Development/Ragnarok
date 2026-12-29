@@ -65,6 +65,9 @@ const Balance = new Schema({
     Weekly: { default: null, type: Number },
 });
 
+// Supports guild-local rank counts and deterministic leaderboard pagination.
+Balance.index({ GuildId: 1, Total: -1, UserId: 1 });
+
 export type BalanceInterface = InferSchemaType<typeof Balance>;
 
 export default model('Balance', Balance, 'Balance');

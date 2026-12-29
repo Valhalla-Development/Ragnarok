@@ -36,7 +36,7 @@ async function openPanel(command: InstanceType<typeof EconomyCommand>, messageId
         UserId: '123',
     });
     spyOn(Balance, 'findOneAndUpdate').mockResolvedValue(profile);
-    spyOn(Balance, 'find').mockReturnValue({ sort: async () => [profile] });
+    spyOn(Balance, 'countDocuments').mockResolvedValue(0);
     const slash = {
         user,
         guild,
@@ -222,4 +222,65 @@ test('give rejects bots, nonmembers, and fractional coins before opening account
     await command.give({ id: '555', user: { bot: false } }, 50.5, slash);
     expect(read).not.toHaveBeenCalled();
     expect(slash.reply).toHaveBeenCalledTimes(3);
+});
+
+test('refresh shows new harvest times, the correct cooler count and a stable tie-broken rank', async () => {
+    const command = new EconomyCommand();
+    const home = await openPanel(command, 'a');
+    const refresh = home.components.at(-1).components.find((button) => button.label === 'Refresh');
+    const count = spyOn(Balance, 'countDocuments').mockClear().mockResolvedValue(2);
+    const profile = new Balance({
+        UserId: user.id,
+        Total: 900,
+        Boosts: { FishBag: 80, FarmPlot: 25 },
+        Items: { FishingRod: true, FarmingTools: true, SwordFish: 3, PufferFish: 2 },
+        FarmPlot: [{ CropType: 'corn', CropStatus: 'planting', CropGrowTime: Date.now() + 10_000 }],
+    });
+    spyOn(Balance, 'findOneAndUpdate').mockResolvedValue(profile);
+    const click = interaction('a', refresh.custom_id);
+    await command.buttonInteraction(click);
+    expect(count.mock.calls[0][0]).toEqual({
+        GuildId: '456',
+        $or: [{ Total: { $gt: 900 } }, { Total: 900, UserId: { $lt: '123' } }],
+    });
+    const page = JSON.stringify(click.editReply.mock.calls[0]);
+    expect(page).toContain('Next harvest <t:');
+    expect(page).toContain('Check Crops');
+    expect(page).toContain('Fish Cooler:** `5` / `80`');
+    profile.FarmPlot[0].CropGrowTime = Date.now() - 100;
+    await command.buttonInteraction(click);
+    expect(JSON.stringify(click.editReply.mock.calls[1])).toContain('**1** ready to harvest');
+});
+
+test('Find Me loads only the matching ten-player page in deterministic rank order', async () => {
+    const command = new EconomyCommand();
+    await openPanel(command, 'a');
+    spyOn(Balance, 'countDocuments').mockResolvedValueOnce(23).mockResolvedValueOnce(11);
+    spyOn(Balance, 'findOne').mockReturnValue({ lean: async () => ({ Total: 500 }) });
+    const query = {
+        sort: mock(() => query),
+        skip: mock(() => query),
+        limit: mock(() => query),
+        lean: async () => [
+            { UserId: '101', Total: 500 },
+            { UserId: user.id, Total: 500 },
+        ],
+    };
+    const find = spyOn(Balance, 'find').mockReturnValue(query);
+    const edit = mock(async () => {});
+    const collector = { on: () => collector, once: () => collector };
+    const click = {
+        ...interaction('a', 'economy_baltop_mine_123'),
+        deferred: true,
+        editReply: edit,
+        message: { id: 'a', edit, createMessageComponentCollector: () => collector },
+    };
+    await command.buttonInteraction(click);
+    expect(find.mock.calls[0]).toEqual([{ GuildId: '456' }, { _id: 0, Total: 1, UserId: 1 }]);
+    expect(query.sort).toHaveBeenCalledWith({ Total: -1, UserId: 1 });
+    expect(query.skip).toHaveBeenCalledWith(10);
+    expect(query.limit).toHaveBeenCalledWith(10);
+    const page = JSON.stringify(edit.mock.calls[0]);
+    expect(page).toContain('Page 2 of 3');
+    expect(page).toContain('**#12** <@123> **(you)**');
 });

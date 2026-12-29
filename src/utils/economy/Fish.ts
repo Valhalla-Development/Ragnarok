@@ -298,8 +298,9 @@ export async function handleFish(
     balance.Items[fishResult.name as keyof typeof balance.Items] = amt as never;
 
     // Build attachment for fish result image
-    const attachmentName = `${fishResult.name}.png`;
-    const attachment = new AttachmentBuilder(`assets/economy/${fishResult.name}.png`).setName(
+    // The inventory uses SwordFish/PufferFish, while the asset names use a lowercase f.
+    const attachmentName = `${fishResult.name.replace('Fish', 'fish')}.png`;
+    const attachment = new AttachmentBuilder(`assets/economy/${attachmentName}`).setName(
         attachmentName
     );
 

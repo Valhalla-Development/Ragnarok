@@ -204,7 +204,11 @@ export class Economy {
      * Asynchronously handles the baltop button interaction.
      */
     async baltop(interaction: ButtonInteraction) {
-        await handleBaltop(interaction, this.homeButton);
+        await handleBaltop(
+            interaction,
+            this.homeButton,
+            interaction.customId === `economy_baltop_mine_${this.userId}`
+        );
     }
 
     /**

@@ -3,107 +3,95 @@ import {
     type ButtonInteraction,
     ButtonStyle,
     ContainerBuilder,
+    MessageFlags,
     SeparatorSpacingSize,
     TextDisplayBuilder,
 } from 'discord.js';
 import Balance from '../../mongo/Balance.js';
-import { paginationComponentsV2, RagnarokComponent } from '../Util.js';
-import { clearEconomyViewTimer } from './SessionTimers.js';
+import { paginationComponentsV2 } from '../Util.js';
 
 const USERS_PER_PAGE = 10;
+const medals = ['🥇', '🥈', '🥉'];
 
-/**
- * Asynchronously handles the baltop button interaction.
- * @param interaction - The ButtonInteraction triggering the baltop function.
- * @param client - The Discord client.
- * @param homeButton - The home button to display
- * @param pageIndex - The page index to display (default 0)
- */
+/** Use the same tie-breaker here and on every page, including fresh accounts with equal totals. */
+export async function playerRank(guildId: string, userId: string, total: number): Promise<number> {
+    const ahead = await Balance.countDocuments({
+        GuildId: guildId,
+        $or: [{ Total: { $gt: total } }, { Total: total, UserId: { $lt: userId } }],
+    });
+    return ahead + 1;
+}
+
+/** Read only the visible page. Discord renders the member mentions in ranking order. */
 export async function handleBaltop(
     interaction: ButtonInteraction,
     homeButton: ButtonBuilder,
-    pageIndex = 0
+    findMe = false
 ) {
-    // Clear any existing timers to prevent unwanted view changes
-    clearEconomyViewTimer(interaction.message.id);
-    // Fetch all balances from the database sorted by total balance
-    const allUsers = await Balance.find({ GuildId: interaction.guild!.id }).sort({ Total: -1 });
-
-    // If no data found, show an error message and return
-    if (!allUsers || allUsers.length === 0) {
-        await RagnarokComponent(interaction, 'Error', 'No data found.', true);
+    await interaction.deferUpdate();
+    const guildId = interaction.guild!.id;
+    const userId = interaction.user.id;
+    const filter = { GuildId: guildId };
+    const count = await Balance.countDocuments(filter);
+    if (!count) {
+        await interaction.followUp({
+            content: 'There are no ranked players yet.',
+            flags: MessageFlags.Ephemeral,
+        });
         return;
     }
 
-    // Defer the original reply to prevent timeout and delete the original reply
-    await interaction.deferReply();
-    await interaction.deleteReply();
-
-    const totalPages = Math.max(1, Math.ceil(allUsers.length / USERS_PER_PAGE));
+    const totalPages = Math.ceil(count / USERS_PER_PAGE);
+    let initialPage = 0;
+    if (findMe) {
+        const player = await Balance.findOne(
+            { IdJoined: `${userId}-${guildId}` },
+            { Total: 1 }
+        ).lean();
+        if (player) {
+            const rank = await playerRank(guildId, userId, player.Total ?? 0);
+            initialPage = Math.floor((rank - 1) / USERS_PER_PAGE);
+        }
+    }
 
     const buildPage = async (page: number) => {
-        const clampedPage = Math.min(Math.max(0, page), totalPages - 1);
-        const start = clampedPage * USERS_PER_PAGE;
-        const pageUsers = allUsers.slice(start, start + USERS_PER_PAGE);
+        const start = page * USERS_PER_PAGE;
+        const players = await Balance.find(filter, { _id: 0, Total: 1, UserId: 1 })
+            .sort({ Total: -1, UserId: 1 })
+            .skip(start)
+            .limit(USERS_PER_PAGE)
+            .lean();
 
-        let leaderboardContent = '';
-
-        await Promise.all(
-            pageUsers.map(async (data, index: number) => {
-                const globalIndex = start + index;
-                const userId = data.UserId ?? '';
-                if (!userId) {
-                    return;
-                }
-
-                let fetchUser = interaction.guild!.members.cache.get(userId);
-
-                if (!fetchUser) {
-                    try {
-                        fetchUser = await interaction.guild!.members.fetch(userId);
-                    } catch {
-                        // ignore
-                    }
-                }
-
-                if (fetchUser) {
-                    const medal =
-                        globalIndex === 0
-                            ? '🥇'
-                            : globalIndex === 1
-                              ? '🥈'
-                              : globalIndex === 2
-                                ? '🥉'
-                                : '🔹';
-                    leaderboardContent += `${medal} **#${globalIndex + 1}** ${fetchUser}\n`;
-                    leaderboardContent += `\u3000\u3000💰 \`${Number(data.Total ?? 0).toLocaleString('en')}\`\n\n`;
-                }
-            })
-        );
+        const lines = players.map((player, index) => {
+            const place = start + index;
+            const name = player.UserId ? `<@${player.UserId}>` : 'Unknown player';
+            const marker = player.UserId === userId ? ' **(you)**' : '';
+            return `${medals[place] ?? '🔹'} **#${place + 1}** ${name}${marker} · 💰 \`${(player.Total ?? 0).toLocaleString('en')}\``;
+        });
 
         const backButton = ButtonBuilder.from(homeButton.toJSON())
             .setDisabled(false)
             .setStyle(ButtonStyle.Primary);
-
+        const locate = new ButtonBuilder()
+            .setCustomId(`economy_baltop_mine_${userId}`)
+            .setLabel('Find Me')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(players.some((player) => player.UserId === userId));
         const header = new TextDisplayBuilder().setContent(
-            [
-                '# 💎 Hall of Fame',
-                '',
-                totalPages > 1 ? `> Page: ${clampedPage + 1}/${totalPages}` : '',
-            ].join('\n')
+            `# 💎 Hall of Fame\n> Page ${page + 1} of ${totalPages} · ${count.toLocaleString('en')} ranked`
         );
 
-        const container = new ContainerBuilder()
+        return new ContainerBuilder()
             .addTextDisplayComponents(header)
             .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Small))
             .addTextDisplayComponents(
-                new TextDisplayBuilder().setContent(leaderboardContent.trim())
+                new TextDisplayBuilder().setContent(lines.join('\n') || 'This page is now empty.')
             )
             .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Small))
-            .addActionRowComponents((row) => row.addComponents(backButton));
-
-        return container;
+            .addActionRowComponents((row) =>
+                row.addComponents(backButton, ...(totalPages > 1 ? [locate] : []))
+            );
     };
 
-    await paginationComponentsV2(interaction, buildPage, totalPages, { initialPage: pageIndex });
+    await paginationComponentsV2(interaction, buildPage, totalPages, { initialPage });
 }

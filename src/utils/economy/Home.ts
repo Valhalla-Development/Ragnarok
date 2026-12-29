@@ -11,8 +11,9 @@ import {
 } from 'discord.js';
 // @ts-expect-error no type file available for this package
 import converter from 'number-to-words-en';
-import Balance, { type BalanceInterface } from '../../mongo/Balance.js';
+import type { BalanceInterface } from '../../mongo/Balance.js';
 import { RagnarokComponent } from '../Util.js';
+import { playerRank } from './Leaderboard.js';
 import { getOrCreateBalance } from './Profile.js';
 import { clearEconomyViewTimer } from './SessionTimers.js';
 
@@ -39,7 +40,6 @@ export interface HomeButtons {
  * @param currentTotalSeeds - Total number of seeds
  * @param currentTotalFish - Total number of fish
  * @param currentTotalFarm - Total number of farm items
- * @param claimUserTime - Time for claim cooldown
  * @param wealthStatusMessage - Temporary message to display under wealth text
  * @param claimStatusMessage - Temporary message to display in treasure vault section
  * @param buttons - Button instances from the main Economy class
@@ -52,7 +52,6 @@ export function buildHomeContainer(
     currentTotalSeeds: number,
     currentTotalFish: number,
     currentTotalFarm: number,
-    claimUserTime: number,
     buttons: HomeButtons,
     wealthStatusMessage?: string,
     claimStatusMessage?: string
@@ -94,12 +93,36 @@ export function buildHomeContainer(
     // ═══════════════════════════════════════════════════════════════
     // Cooldown Display
     // ═══════════════════════════════════════════════════════════════
+    let readyCrops = 0;
+    let nextHarvest = Number.POSITIVE_INFINITY;
+    for (const plot of balance.FarmPlot ?? []) {
+        if (
+            plot.CropStatus === 'harvest' ||
+            (typeof plot.CropGrowTime === 'number' && plot.CropGrowTime <= now)
+        ) {
+            readyCrops++;
+        } else if (typeof plot.CropGrowTime === 'number') {
+            nextHarvest = Math.min(nextHarvest, plot.CropGrowTime);
+        }
+    }
+    const farmingStatus =
+        now < farmCool
+            ? `⏳ <t:${Math.ceil(farmCool / 1000)}:R>`
+            : readyCrops
+              ? `✅ **${readyCrops}** ready to harvest`
+              : Number.isFinite(nextHarvest)
+                ? `Next harvest <t:${Math.ceil(nextHarvest / 1000)}:R>`
+                : balance.Items?.FarmingTools
+                  ? currentTotalSeeds > 0
+                      ? 'Ready to plant'
+                      : 'Buy seeds in the shop'
+                  : 'Ready to farm';
     const activityText = new TextDisplayBuilder().setContent(
         [
             '## ⚡ **Activity Status**',
             `> 🔥 **Heist:** ${now > stealCool ? '✅ `Ready to Strike!`' : `⏳ <t:${Math.round(stealCool / 1000)}:R>`}`,
             `> 🎣 **Fishing:** ${balance.Items?.FishingRod ? `${now > fishCool ? '✅ `Cast Your Line!`' : `⏳ <t:${Math.round(fishCool / 1000)}:R>`}` : '❌ `Need Fishing Rod`'}`,
-            `> 🌾 **Farming:** ${now > farmCool ? '✅ `Harvest Time!`' : `⏳ <t:${Math.round(farmCool / 1000)}:R>`}`,
+            `> 🌾 **Farming:** ${farmingStatus}`,
         ].join('\n')
     );
 
@@ -135,114 +158,51 @@ export function buildHomeContainer(
     // ═══════════════════════════════════════════════════════════════
     // Claim Rewards
     // ═══════════════════════════════════════════════════════════════
+    const unlock = balance.ClaimNewUser ?? 0;
+    const availability = (time: number) => {
+        const readyAt = Math.max(time, unlock);
+        return readyAt <= now ? '🎉 `Open Now!`' : `⏳ <t:${Math.ceil(readyAt / 1000)}:R>`;
+    };
     const treasureText = new TextDisplayBuilder().setContent(
         [
             '## 🎁 **Treasure Vault**',
-            `> ⏰ **Hourly Chest:** ${balance.ClaimNewUser ? (now > balance.ClaimNewUser ? '🎉 `Open Now!`' : `⏳ <t:${claimUserTime}:R>`) : now > hourly ? '🎉 `Open Now!`' : `⏳ <t:${Math.round(hourly / 1000)}:R>`}`,
-            `> 🌅 **Daily Vault:** ${balance.ClaimNewUser ? (now > balance.ClaimNewUser ? '🎉 `Open Now!`' : `⏳ <t:${claimUserTime}:R>`) : now > daily ? '🎉 `Open Now!`' : `⏳ <t:${Math.round(daily / 1000)}:R>`}`,
-            `> 📅 **Weekly Safe:** ${balance.ClaimNewUser ? (now > balance.ClaimNewUser ? '🎉 `Open Now!`' : `⏳ <t:${claimUserTime}:R>`) : now > weekly ? '🎉 `Open Now!`' : `⏳ <t:${Math.round(weekly / 1000)}:R>`}`,
-            `> 🗓️ **Monthly Prize:** ${balance.ClaimNewUser ? (now > balance.ClaimNewUser ? '🎉 `Open Now!`' : `⏳ <t:${claimUserTime}:R>`) : now > monthly ? '🎉 `Open Now!`' : `⏳ <t:${Math.round(monthly / 1000)}:R>`}`,
+            `> ⏰ **Hourly Chest:** ${availability(hourly)}`,
+            `> 🌅 **Daily Vault:** ${availability(daily)}`,
+            `> 📅 **Weekly Safe:** ${availability(weekly)}`,
+            `> 🗓️ **Monthly Prize:** ${availability(monthly)}`,
             claimStatusMessage ? `> ${claimStatusMessage}` : '',
         ].join('\n')
     );
 
-    // Check if anything is claimable
-    const hasClaimNewUserBlock = balance.ClaimNewUser && now <= balance.ClaimNewUser;
-    const isHourlyClaimable = !hourly || now > hourly;
-    const isDailyClaimable = !daily || now > daily;
-    const isWeeklyClaimable = !weekly || now > weekly;
-    const isMonthlyClaimable = !monthly || now > monthly;
+    // Other views can disable shared controls. Recompute each state from the current profile.
+    const control = (button: ButtonBuilder, enabled: boolean) =>
+        ButtonBuilder.from(button.toJSON())
+            .setStyle(enabled ? ButtonStyle.Primary : ButtonStyle.Secondary)
+            .setDisabled(!enabled);
+    const depositButton = control(buttons.depositButton, cash > 0);
+    const withdrawButton = control(buttons.withdrawButton, bank >= 1);
+    const fishButton = control(
+        buttons.fishButton,
+        Boolean(balance.Items?.FishingRod) && now >= fishCool
+    );
+    const farmButton = control(buttons.farmButton, now >= farmCool);
+    const heistButton = control(buttons.heistButton, now >= stealCool);
+    const plantButton = buttons.plantButton && control(buttons.plantButton, now >= farmCool);
+    const harvestButton =
+        buttons.harvestButton && balance.Items?.FarmingTools && balance.FarmPlot?.length
+            ? control(buttons.harvestButton, true).setLabel(
+                  readyCrops ? 'Harvest Crops' : 'Check Crops'
+              )
+            : undefined;
+    const claimButton = control(
+        buttons.claimButton,
+        now >= unlock && Math.min(hourly, daily, weekly, monthly) <= now
+    );
+    const refresh = new ButtonBuilder()
+        .setCustomId(`economy_home_${interaction.user.id}`)
+        .setLabel('Refresh')
+        .setStyle(ButtonStyle.Secondary);
 
-    const hasClaimableRewards =
-        !hasClaimNewUserBlock &&
-        (isHourlyClaimable || isDailyClaimable || isWeeklyClaimable || isMonthlyClaimable);
-
-    // Clone the deposit and withdraw buttons to disable when resource is unavailable
-    const depositButton = ButtonBuilder.from(buttons.depositButton.toJSON());
-    // Normalize style in case upstream flows mutated the shared button instance
-    depositButton.setStyle(ButtonStyle.Primary);
-
-    if (!balance.Cash || balance.Cash === 0) {
-        depositButton.setDisabled(true);
-        depositButton.setStyle(ButtonStyle.Success);
-    }
-
-    const withdrawButton = ButtonBuilder.from(buttons.withdrawButton.toJSON());
-    // Normalize style in case upstream flows mutated the shared button instance
-    withdrawButton.setStyle(ButtonStyle.Primary);
-
-    if (!balance.Bank || balance.Bank === 0) {
-        withdrawButton.setDisabled(true);
-        withdrawButton.setStyle(ButtonStyle.Success);
-    }
-
-    // Clone the fish button and disable it if user doesn't own a fishing rod
-    const fishButton = ButtonBuilder.from(buttons.fishButton.toJSON());
-    // Normalize style in case upstream flows mutated the shared button instance
-    fishButton.setStyle(ButtonStyle.Primary);
-
-    if (!balance.Items?.FishingRod) {
-        fishButton.setDisabled(true);
-        fishButton.setStyle(ButtonStyle.Success);
-    }
-    // Disable fishing while on cooldown
-    if (balance.FishCool && now < balance.FishCool) {
-        fishButton.setDisabled(true);
-        fishButton.setStyle(ButtonStyle.Success);
-    }
-
-    // Clone the farm button and disable it if the user is on cooldown
-    const farmButton = ButtonBuilder.from(buttons.farmButton.toJSON());
-    // Normalize style in case upstream flows mutated the shared button instance
-    farmButton.setStyle(ButtonStyle.Primary);
-
-    if (balance.FarmCool && now < balance.FarmCool) {
-        farmButton.setDisabled(true);
-        farmButton.setStyle(ButtonStyle.Success);
-    }
-
-    // Clone the heist button and disable it if the user is on cooldown
-    const heistButton = ButtonBuilder.from(buttons.heistButton.toJSON());
-    // Normalize style in case upstream flows mutated the shared button instance
-    heistButton.setStyle(ButtonStyle.Primary);
-
-    if (balance.StealCool && now < balance.StealCool) {
-        heistButton.setDisabled(true);
-        heistButton.setStyle(ButtonStyle.Success);
-    }
-
-    // Clone the harvest button and disable it if there are no crops
-    let harvestButton: ButtonBuilder | undefined;
-    const hasCrops = (balance.FarmPlot?.length ?? 0) > 0;
-    if (buttons.harvestButton && balance.Items?.FarmingTools && hasCrops) {
-        harvestButton = ButtonBuilder.from(buttons.harvestButton.toJSON());
-        harvestButton.setStyle(ButtonStyle.Primary);
-        harvestButton.setDisabled(false);
-    }
-
-    // Clone the plant button and disable it if the user is on cooldown
-    let plantButton: ButtonBuilder | undefined;
-    if (buttons.plantButton) {
-        plantButton = ButtonBuilder.from(buttons.plantButton.toJSON());
-        plantButton.setStyle(ButtonStyle.Primary);
-
-        if (balance.FarmCool && now < balance.FarmCool) {
-            plantButton.setDisabled(true);
-            plantButton.setStyle(ButtonStyle.Success);
-        }
-    }
-
-    // Clone the claim button and disable it if nothing is claimable
-    const claimButton = ButtonBuilder.from(buttons.claimButton.toJSON());
-    // Normalize style in case upstream flows mutated the shared button instance
-    claimButton.setStyle(ButtonStyle.Primary);
-
-    if (!hasClaimableRewards) {
-        claimButton.setDisabled(true);
-        claimButton.setStyle(ButtonStyle.Success);
-    }
-
-    // Build and return the stunning container
     return new ContainerBuilder()
         .addTextDisplayComponents(headerText)
         .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Large))
@@ -272,7 +232,7 @@ export function buildHomeContainer(
         .addActionRowComponents((row) => row.addComponents(buttons.itemsButton))
         .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Small))
         .addTextDisplayComponents(treasureText)
-        .addActionRowComponents((row) => row.addComponents(claimButton));
+        .addActionRowComponents((row) => row.addComponents(claimButton, refresh));
 }
 
 /**
@@ -304,47 +264,20 @@ export async function updateHomeContainer(
         return null;
     }
 
-    // Fetch user leaderboard rank
-    const userRank: BalanceInterface[] = await Balance.find({
-        GuildId: interaction.guild!.id,
-    }).sort({ Total: -1 });
-    const userPos = userRank.find(
-        (b) => b.IdJoined === `${interaction.user.id}-${interaction.guild!.id}`
-    );
-
-    const rankPos = converter.toOrdinal(userRank.indexOf(userPos!) + 1);
-
-    // Map item types to their respective names
-    const itemTypes = new Map<string, string[]>([
-        ['seeds', ['CornSeeds', 'WheatSeeds', 'PotatoSeeds', 'TomatoSeeds']],
-        ['fish', ['Trout', 'KingSalmon', 'Swordfish', 'Pufferfish']],
-        ['crops', ['corn', 'wheat', 'potato', 'tomato']],
-    ]);
-
-    // Calculate claim cooldown time in seconds
-    const claimUserTime = balance.ClaimNewUser ? Math.round(balance.ClaimNewUser / 1000) : 0;
-
-    // Function to calculate total count of items of a specific type
-    function calculateTotal(itemType: string, bal: BalanceInterface): number {
-        const types = itemTypes.get(itemType);
-        if (!types) {
-            return 0;
-        }
-
-        return types.reduce((acc, type) => {
-            const itemQuantity = bal?.Items?.[type as keyof typeof bal.Items] || 0;
-            return acc + (typeof itemQuantity === 'number' ? itemQuantity : 0);
-        }, 0);
-    }
-
-    // Calculate totals and prepare data
-    const currentTotalSeeds = calculateTotal('seeds', balance);
-    const currentTotalFish = calculateTotal('fish', balance);
-    const currentTotalFarm = balance.HarvestedCrops?.length
-        ? balance.HarvestedCrops.filter((crop: { CropType: string }) =>
-              itemTypes.get('crops')?.includes(crop.CropType)
-          ).length
-        : 0;
+    const rank = await playerRank(interaction.guild!.id, interaction.user.id, balance.Total ?? 0);
+    const rankPos = converter.toOrdinal(rank);
+    const items = balance.Items;
+    const currentTotalSeeds =
+        (items?.CornSeeds ?? 0) +
+        (items?.WheatSeeds ?? 0) +
+        (items?.PotatoSeeds ?? 0) +
+        (items?.TomatoSeeds ?? 0);
+    const currentTotalFish =
+        (items?.Trout ?? 0) +
+        (items?.KingSalmon ?? 0) +
+        (items?.SwordFish ?? 0) +
+        (items?.PufferFish ?? 0);
+    const currentTotalFarm = balance.HarvestedCrops?.length ?? 0;
 
     // Build the container
     return buildHomeContainer(
@@ -354,7 +287,6 @@ export async function updateHomeContainer(
         currentTotalSeeds,
         currentTotalFish,
         currentTotalFarm,
-        claimUserTime,
         buttons,
         wealthStatusMessage,
         claimStatusMessage
