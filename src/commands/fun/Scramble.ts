@@ -44,7 +44,7 @@ class Game {
 const activeGames: Record<string, Game> = {};
 
 @Discord()
-@Category('Miscellaneous')
+@Category('Fun')
 export class Scramble {
     /**
      * Creates a Components V2 container for displaying the scrambled word to users.

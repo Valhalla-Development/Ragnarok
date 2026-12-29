@@ -25,7 +25,7 @@ const cooldown = new Map();
 const cooldownSeconds = 1;
 
 @Discord()
-@Category('Miscellaneous')
+@Category('Fun')
 export class Hangman {
     @Slash({ description: 'Test your word-guessing skills in a thrilling game of Hangman' })
     async hangman(interaction: CommandInteraction) {

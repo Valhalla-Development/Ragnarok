@@ -1,267 +1,216 @@
 import { Category, type ICategory } from '@discordx/utilities';
 import {
+    ApplicationCommandOptionType,
+    ApplicationCommandType,
+    type AutocompleteInteraction,
     type CommandInteraction,
     ContainerBuilder,
     MessageFlags,
-    type SelectMenuComponentOptionData,
-    SeparatorSpacingSize,
+    type PermissionsBitField,
     StringSelectMenuBuilder,
     type StringSelectMenuInteraction,
     TextDisplayBuilder,
 } from 'discord.js';
-import type { Client } from 'discordx';
 import {
+    type Client,
     type DApplicationCommand,
     Discord,
     MetadataStorage,
     SelectMenuComponent,
     Slash,
+    SlashOption,
 } from 'discordx';
-import { capitalise, deletableCheck, getCommandIds } from '../../utils/Util.js';
+import { config, isValhallaEnabled } from '../../config/Config.js';
 
-// Map categories to their emojis
-const categoryEmojis: Record<string, string> = {
-    miscellaneous: '🔧',
+type Command = DApplicationCommand & ICategory;
+
+const categories: Record<string, { emoji: string; hint: string }> = {
+    Economy: { emoji: '💰', hint: 'Claim rewards, manage your bank and play games.' },
+    Fun: { emoji: '🎲', hint: 'Explore games, birthdays and XP rankings.' },
+    Miscellaneous: { emoji: '🧭', hint: 'Ask a question or look up server and member details.' },
+    Moderation: { emoji: '🛡️', hint: 'Manage channels, roles and server settings.' },
+    Hidden: { emoji: '🔐', hint: 'Owner tools for testing and announcements.' },
 };
 
-/**
- * Get the emoji for a category, defaults to wrench
- */
-function getCategoryEmoji(category: string): string {
-    return categoryEmojis[category.toLowerCase()] || '🔧';
-}
-
-/**
- * Pull all unique categories from registered commands and format them
- */
-function getCategoriesAsOptions(): SelectMenuComponentOptionData[] {
-    const uniqueCategories = Array.from(
-        new Set(
-            MetadataStorage.instance.applicationCommands
-                .filter((cmd: DApplicationCommand & ICategory) => cmd.category)
-                .map((cmd: DApplicationCommand & ICategory) => cmd.category as string)
-        )
-    );
-
-    return uniqueCategories.map((cat) => ({
-        label: `${getCategoryEmoji(cat)} ${cat}`,
-        value: `help-${cat.toLowerCase()}`,
-    }));
-}
-
-/**
- * Build the formatted command list for a specific category
- */
-async function buildCommandsList(
-    category: string,
-    client: Client,
-    guildId: string
-): Promise<string> {
-    // Filter commands by category, excluding the help command itself
-    const filteredCommands = MetadataStorage.instance.applicationCommands.filter(
-        (cmd: DApplicationCommand & ICategory) =>
-            cmd.category?.toLowerCase() === category.toLowerCase() &&
-            cmd.name?.toLowerCase() !== 'help'
-    );
-
-    const commandIds = await getCommandIds(client, guildId);
-    return filteredCommands
-        .map((cmd) => {
-            const commandId = commandIds[cmd.name];
-            // Use Discord's command mention format if we have the ID, otherwise just capitalize
-            const commandMention = commandId ? `</${cmd.name}:${commandId}>` : capitalise(cmd.name);
-            return `> 🔹 **${commandMention}**\n> \u200b \u200b \u200b *${cmd.description}*`;
+function visibleCommands(userId: string, permissions: Readonly<PermissionsBitField> | null) {
+    return MetadataStorage.instance.applicationCommandSlashes
+        .filter((cmd: Command) => {
+            if (
+                !cmd.category ||
+                (cmd.category === 'Hidden' && !config.OWNER_IDS.includes(userId))
+            ) {
+                return false;
+            }
+            const required = cmd.defaultMemberPermissions;
+            // Discord can serialize permission bitfields as decimal strings.
+            if (typeof required === 'string') {
+                return /^\d+$/.test(required) && Boolean(permissions?.has(BigInt(required)));
+            }
+            return !required || Boolean(permissions?.has(required));
         })
-        .join('\n');
+        .sort((left, right) => left.name.localeCompare(right.name));
 }
 
-/**
- * The main container builder - handles all three display modes based on what options are passed
- */
-async function buildHelpContainer(
-    client: Client,
-    guildId: string,
-    options: {
-        category?: string;
-        selectMenu?: StringSelectMenuBuilder;
-        showCategorySelector?: boolean;
-    } = {}
-): Promise<ContainerBuilder> {
-    const { category, selectMenu, showCategorySelector } = options;
+function normalize(query: string) {
+    return query.trim().toLowerCase().replace(/^\//, '');
+}
 
-    // Every help view starts with this header
-    const headerText = new TextDisplayBuilder().setContent(
-        [
-            `# 🚀 **${client.user?.username} Command Center**`,
-            `> 👋 **Welcome to ${client.user?.username}'s command hub!**`,
-        ].join('\n')
+function matches(cmd: Command, term: string) {
+    return [cmd.name, cmd.category, cmd.description].some((text) =>
+        text?.toLowerCase().includes(term)
     );
-
-    const container = new ContainerBuilder()
-        .addTextDisplayComponents(headerText)
-        .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Large));
-
-    if (showCategorySelector) {
-        // Initial view - show category picker
-        const selectText = new TextDisplayBuilder().setContent(
-            [
-                '## 📂 **Command Categories**',
-                '',
-                '> **Choose a category below to explore available commands**',
-                '> Each category contains specialized commands for different features',
-            ].join('\n')
-        );
-
-        container
-            .addTextDisplayComponents(selectText)
-            .addActionRowComponents((row) => row.addComponents(selectMenu!));
-    } else if (category) {
-        // Category view - show commands for the selected category
-        const commandsList = await buildCommandsList(category, client, guildId);
-        const commandsText = new TextDisplayBuilder().setContent(
-            [
-                `## ${getCategoryEmoji(category)} **${capitalise(category)} Commands**`,
-                '',
-                commandsList,
-                '',
-            ].join('\n')
-        );
-
-        container.addTextDisplayComponents(commandsText);
-
-        // Add the dropdown back so users can switch categories
-        if (selectMenu) {
-            container
-                .addSeparatorComponents((separator) =>
-                    separator.setSpacing(SeparatorSpacingSize.Small)
-                )
-                .addActionRowComponents((row) => row.addComponents(selectMenu));
-        }
-    }
-
-    return container;
 }
 
-/**
- * Handle the initial /help command
- */
-async function handleHelp(
-    interaction: CommandInteraction,
+async function suggest(interaction: AutocompleteInteraction) {
+    const term = normalize(interaction.options.getFocused());
+    const commands = visibleCommands(interaction.user.id, interaction.memberPermissions);
+    const choices = commands
+        .filter((cmd) => matches(cmd, term))
+        .sort((a, b) => Number(b.name.startsWith(term)) - Number(a.name.startsWith(term)))
+        .slice(0, 25)
+        .map((cmd) => ({
+            name: `/${cmd.name} · ${cmd.description}`.slice(0, 100),
+            value: cmd.name,
+        }));
+    await interaction.respond(choices);
+}
+
+function usageNotes(name: string): string[] {
+    if (name === 'ask') {
+        return [
+            config.OPENROUTER_API_KEY.trim()
+                ? 'Use `private:true` to skip saved history. OpenRouter processes the question and quota still applies.'
+                : 'AI chat is unavailable until the bot owner configures OpenRouter.',
+        ];
+    }
+    if (name === 'economy') {
+        return [
+            'Claim rewards when the timers expire. Deposit wallet coins to protect them from heists. Use **Refresh** to check your crops.',
+        ];
+    }
+    if (!isValhallaEnabled() && (name === 'hangman' || name === 'scramble')) {
+        return ['This game requires the bot owner to enable the word service.'];
+    }
+    return [];
+}
+
+/** Command registration fills Discord's caches. Missing IDs fall back to plain slash names. */
+function helpPanel(
+    interaction: CommandInteraction | StringSelectMenuInteraction,
     client: Client,
-    selectMenu: StringSelectMenuBuilder
+    search = '',
+    category?: string
 ) {
-    const cats = getCategoriesAsOptions();
-
-    if (cats.length <= 1) {
-        // Single category or no categories
-        if (cats.length === 0) {
-            return;
+    const commands: Command[] = visibleCommands(interaction.user.id, interaction.memberPermissions);
+    const groups = Object.keys(categories).filter((name) =>
+        commands.some((cmd) => cmd.category === name)
+    );
+    const term = normalize(search);
+    const selected = groups.find((name) => name.toLowerCase() === category);
+    const exact = term && commands.find((cmd) => cmd.name === term);
+    const ids = new Map<string, string>();
+    for (const manager of [client.application?.commands, interaction.guild?.commands]) {
+        for (const cmd of manager?.cache.values() ?? []) {
+            if (cmd.type === ApplicationCommandType.ChatInput) {
+                ids.set(cmd.name, cmd.id);
+            }
         }
-
-        const selectedCategory = cats[0]!.value.replace(/^help-/, '').toLowerCase();
-        const container = await buildHelpContainer(client, interaction.guildId!, {
-            category: selectedCategory,
-        });
-
-        await interaction.reply({
-            components: [container],
-            flags: MessageFlags.IsComponentsV2,
-        });
+    }
+    const mention = (name: string) =>
+        ids.has(name) ? `</${name}:${ids.get(name)}>` : `\`/${name}\``;
+    let heading = 'Command guide';
+    let lines: string[];
+    if (exact) {
+        heading = `/${exact.name}`;
+        lines = [
+            `${mention(exact.name)} · ${exact.description}`,
+            ...[...exact.options]
+                .reverse()
+                .map(
+                    (option) =>
+                        `- **${option.name}**${option.required ? ' (required)' : ''} · ${option.description}`
+                ),
+            ...usageNotes(exact.name),
+        ];
+    } else if (term || selected) {
+        const results = commands.filter((cmd) =>
+            selected ? cmd.category === selected : matches(cmd, term)
+        );
+        heading = selected ?? 'Search results';
+        lines = results.slice(0, 20).map((cmd) => `${mention(cmd.name)} · ${cmd.description}`);
+        if (results.length > lines.length) {
+            lines.push('Showing the first 20 results. Try a more specific search.');
+        } else if (!lines.length) {
+            lines.push('No matching commands here. Choose a category or try another keyword.');
+        }
     } else {
-        // Multiple categories
-        const container = await buildHelpContainer(client, interaction.guildId!, {
-            selectMenu,
-            showCategorySelector: true,
-        });
-
-        await interaction.reply({
-            components: [container],
-            flags: MessageFlags.IsComponentsV2,
-        });
+        lines = [
+            'Choose a category or use `/help search` to find a command by name or keyword.',
+            '',
+            ...groups.map(
+                (name) => `${categories[name]!.emoji} **${name}** · ${categories[name]!.hint}`
+            ),
+        ];
     }
-}
 
-/**
- * Handle when someone picks a category from the dropdown
- */
-async function handleSelectMenu(
-    interaction: StringSelectMenuInteraction,
-    client: Client,
-    selectMenu: StringSelectMenuBuilder
-) {
-    // Only let the person who ran the command use the dropdown
-    const sourceInteraction = interaction.message.interaction;
-    if (!sourceInteraction || interaction.user.id !== sourceInteraction.user.id) {
-        const commandLabel = sourceInteraction ? sourceInteraction.commandName : 'help';
-        const errorText = new TextDisplayBuilder().setContent(
-            [
-                '## ⛔ **Access Denied**',
-                '',
-                `> **${client.user?.username} - ${capitalise(commandLabel)}**`,
-                '> 🚫 **Error:** Only the command executor can interact with this menu!',
-                '',
-                '*Run the command yourself to access the help menu*',
-            ].join('\n')
+    const panel = new ContainerBuilder()
+        .setAccentColor(0x58_65_f2)
+        .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(`## ${heading}\n${lines.join('\n')}`)
         );
-
-        const errorContainer = new ContainerBuilder().addTextDisplayComponents(errorText);
-        await interaction.reply({
-            components: [errorContainer],
-            flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
-        });
-        return;
+    if (groups.length) {
+        const menu = new StringSelectMenuBuilder()
+            .setCustomId('helpSelect')
+            .setPlaceholder('Browse command categories')
+            .addOptions(
+                { label: 'Command guide', value: 'home', emoji: '🏠' },
+                ...groups.map((name) => ({
+                    default: name === selected,
+                    emoji: categories[name]!.emoji,
+                    label: name,
+                    value: `help-${name.toLowerCase()}`,
+                }))
+            );
+        panel.addActionRowComponents((row) => row.addComponents(menu));
     }
-
-    const [selectedValue] = interaction.values;
-    if (!selectedValue) {
-        return deletableCheck(interaction.message, 0);
-    }
-
-    // Extract the category name from the dropdown value
-    const selectedCategory = selectedValue.replace(/^help-/, '').toLowerCase();
-    const container = await buildHelpContainer(client, interaction.guildId!, {
-        category: selectedCategory,
-        selectMenu,
-    });
-
-    await interaction.update({
-        components: [container],
-        flags: MessageFlags.IsComponentsV2,
-    });
+    return { allowedMentions: { parse: [] }, components: [panel] };
 }
 
 @Discord()
 @Category('Miscellaneous')
 export class Help {
-    /**
-     * Create the dropdown menu with current categories (MetadataStorage is empty during constructor)
-     */
-    private createSelectMenu(): StringSelectMenuBuilder {
-        return new StringSelectMenuBuilder()
-            .setCustomId('helpSelect')
-            .setPlaceholder('🎯 Choose a command category...')
-            .addOptions(...getCategoriesAsOptions());
+    @Slash({ description: 'Browse commands or search by name and keyword.' })
+    async help(
+        @SlashOption({
+            autocomplete: suggest,
+            description:
+                'Try a command like ask, a category like economy, or a keyword like birthday',
+            maxLength: 80,
+            name: 'search',
+            type: ApplicationCommandOptionType.String,
+        })
+        search: string | undefined,
+        interaction: CommandInteraction,
+        client: Client
+    ) {
+        await interaction.reply({
+            ...helpPanel(interaction, client, search),
+            flags: [MessageFlags.Ephemeral, MessageFlags.IsComponentsV2],
+        });
     }
 
-    /**
-     * Main help command - shows either category picker or single category commands
-     */
-    @Slash({ description: 'Display list of commands.' })
-    async help(interaction: CommandInteraction, client: Client) {
-        if (!interaction.channel) {
+    @SelectMenuComponent({ id: 'helpSelect' })
+    async handle(interaction: StringSelectMenuInteraction, client: Client) {
+        const { message } = interaction;
+        const owner = message.interactionMetadata?.user.id ?? message.interaction?.user.id;
+        if (interaction.user.id !== owner) {
+            await interaction.reply({
+                content: 'Open your own guide with `/help`.',
+                flags: MessageFlags.Ephemeral,
+            });
             return;
         }
-
-        const selectMenu = this.createSelectMenu();
-        await handleHelp(interaction, client, selectMenu);
-    }
-
-    /**
-     * Handles category selection from the dropdown
-     */
-    @SelectMenuComponent({ id: 'helpSelect' })
-    async handle(interaction: StringSelectMenuInteraction, client: Client): Promise<void> {
-        const selectMenu = this.createSelectMenu();
-        await handleSelectMenu(interaction, client, selectMenu);
+        const category = interaction.values[0]?.replace(/^help-/, '');
+        await interaction.update(helpPanel(interaction, client, '', category));
     }
 }

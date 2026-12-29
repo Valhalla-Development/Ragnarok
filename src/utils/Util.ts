@@ -152,50 +152,6 @@ export function deletableCheck(message: Message, time: number): void {
 }
 
 /**
- * Fetches command IDs for both global and guild commands.
- * @param client - The Discord client instance
- * @returns Promise resolving to a record of command names to their IDs
- */
-export async function getCommandIds(
-    client: Client,
-    guildId: string
-): Promise<Record<string, string>> {
-    if (!client.application) {
-        throw new Error('Client application is not available');
-    }
-
-    const commandIds = new Map<string, string>();
-    const isGuildOnly = client.botGuilds && client.botGuilds.length > 0;
-
-    // Fetch global commands
-    if (!isGuildOnly) {
-        try {
-            const globalCommands = await client.application.commands.fetch();
-            for (const cmd of globalCommands.values()) {
-                commandIds.set(cmd.name, cmd.id);
-            }
-        } catch (error) {
-            log.warn('Could not fetch global commands', error);
-        }
-    }
-
-    // Fetch guild commands
-    const guild = client.guilds.cache.get(guildId);
-    if (guild) {
-        try {
-            const guildCommands = await guild.commands.fetch();
-            for (const cmd of guildCommands.values()) {
-                commandIds.set(cmd.name, cmd.id);
-            }
-        } catch (error) {
-            log.warn(`Could not fetch commands for guild ${guild.name}`, error);
-        }
-    }
-
-    return Object.fromEntries(commandIds);
-}
-
-/**
  * Connects to the MongoDB database and sets up event listeners for the connection.
  * @returns A promise that resolves with void when the connection is established.
  */
