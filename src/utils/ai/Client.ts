@@ -1,10 +1,5 @@
-import type {
-    ChatCompletionResult,
-    HistoryEntry,
-    IHistoryStorage,
-    OpenRouterClient,
-} from 'openrouter-kit';
-import { OpenRouterClient as OpenRouterClientCtor } from 'openrouter-kit';
+import type { Types } from 'mongoose';
+import { type ChatCompletionResult, type Message, OpenRouterClient } from 'openrouter-kit';
 import { config, durationToMs } from '../../config/Config.js';
 import AIHistory from '../../mongo/AIHistory.js';
 import { log } from '../Console.js';
@@ -13,41 +8,50 @@ export { splitMessages } from './Messages.js';
 
 const MAX_HISTORY_ENTRIES = 30;
 
-class MongoHistoryStorage implements IHistoryStorage {
-    async load(key: string): Promise<HistoryEntry[]> {
-        const doc = await AIHistory.findOne({ Key: key }).lean().exec();
-        if (!doc?.Entries) {
-            return [];
-        }
-        // Filter out system messages to ensure fresh system prompt is used on every request
-        const entries = doc.Entries as HistoryEntry[];
-        const withoutSystem = entries.filter((entry) => entry.message?.role !== 'system');
-        return withoutSystem.slice(-MAX_HISTORY_ENTRIES);
+// Match keys written by OpenRouter Kit. Pass only explicit messages to the SDK so its
+// per-process cache cannot grow beyond our limit or outlive a reset on another shard.
+export async function loadAIHistory(groupId: string, userId: string) {
+    const safeGroup = groupId.replace(/[:/\\?#%]/g, '_');
+    const key = `group:${safeGroup}_user:${userId}`;
+    const doc = await AIHistory.findOneAndUpdate(
+        { Key: key },
+        { $setOnInsert: { Key: key } },
+        { lean: true, returnDocument: 'after', upsert: true }
+    ).exec();
+    if (!doc) {
+        throw new Error('Could not open AI history.');
     }
+    // Only replay text from the conversation. Each call supplies fresh system instructions.
+    const messages: Message[] = [];
+    for (const entry of (doc.Entries ?? []).slice(-MAX_HISTORY_ENTRIES)) {
+        const message = entry?.message;
+        if (
+            (message?.role === 'user' || message?.role === 'assistant') &&
+            typeof message.content === 'string'
+        ) {
+            messages.push({ content: message.content, role: message.role });
+        }
+    }
+    return { id: doc._id, messages };
+}
 
-    async save(key: string, entries: HistoryEntry[]): Promise<void> {
-        const trimmed = entries.slice(-MAX_HISTORY_ENTRIES);
-        await AIHistory.findOneAndUpdate(
-            { Key: key },
-            {
-                $set: {
-                    Entries: trimmed,
-                    Key: key,
-                    UpdatedAt: Date.now(),
+export async function appendAIHistory(id: Types.ObjectId, prompt: string, response: string) {
+    // A reset deletes the original document. Never recreate it when an older request finishes.
+    await AIHistory.updateOne(
+        { _id: id },
+        {
+            $push: {
+                Entries: {
+                    $each: [
+                        { message: { content: prompt, role: 'user' } },
+                        { message: { content: response, role: 'assistant' } },
+                    ],
+                    $slice: -MAX_HISTORY_ENTRIES,
                 },
             },
-            { upsert: true }
-        ).exec();
-    }
-
-    async delete(key: string): Promise<void> {
-        await AIHistory.deleteOne({ Key: key }).exec();
-    }
-
-    async listKeys(): Promise<string[]> {
-        const docs = await AIHistory.find({}, { _id: 0, Key: 1 }).lean().exec();
-        return docs.map((doc) => String(doc.Key));
-    }
+            $set: { UpdatedAt: Date.now() },
+        }
+    ).exec();
 }
 
 let aiClient: OpenRouterClient | null = null;
@@ -86,12 +90,11 @@ export function getClient(): OpenRouterClient {
         return aiClient;
     }
 
-    aiClient = new OpenRouterClientCtor({
+    aiClient = new OpenRouterClient({
         apiKey: config.OPENROUTER_API_KEY,
         // Keep library internals quiet; we print concise custom logs.
         debug: false,
         enableCostTracking: true,
-        historyAdapter: new MongoHistoryStorage(),
         model: config.OPENROUTER_MODEL,
     });
 
@@ -126,6 +129,3 @@ export function isAIStaff(roleIds: string[] | undefined, userId: string): boolea
     }
     return roleIds.some((id) => config.AI_STAFF_ROLE_IDS.includes(id));
 }
-
-// Re-export the client instance for history management
-export { aiClient };

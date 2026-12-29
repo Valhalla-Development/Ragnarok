@@ -1,8 +1,7 @@
 import { config } from '../../config/Config.js';
 import AIHistory from '../../mongo/AIHistory.js';
 import AIUser from '../../mongo/AIUser.js';
-import { log } from '../Console.js';
-import { aiClient, getResetTimeMs, isAIAdmin } from './Client.js';
+import { getResetTimeMs, isAIAdmin } from './Client.js';
 import type { AIAvailabilityResult, AIUserData } from './Types.js';
 
 const AI_BLACKLIST_MESSAGE =
@@ -11,6 +10,7 @@ const AI_BLACKLIST_MESSAGE =
 interface AIUserDoc {
     Blacklisted?: boolean;
     Expiration?: number;
+    PersonaId?: string | null;
     QueriesRemaining?: number;
     TotalQueries?: number;
     Whitelisted?: boolean;
@@ -23,6 +23,7 @@ function toAIUserData(data: AIUserDoc | null): AIUserData | null {
     return {
         blacklisted: Boolean(data.Blacklisted),
         expiration: Number(data.Expiration ?? 0),
+        personaId: data.PersonaId?.trim() || undefined,
         queriesRemaining: Number(data.QueriesRemaining ?? 0),
         totalQueries: Number(data.TotalQueries ?? 0),
         whitelisted: Boolean(data.Whitelisted),
@@ -324,52 +325,15 @@ export function resetAICooldown(userId: string): Promise<AIUserData> {
 export async function clearAllAIHistoryForGuild(guildId: string): Promise<number> {
     const escaped = guildId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const keyFilter = { Key: new RegExp(`^group:guild_${escaped}_`) };
-    const docs = await AIHistory.find(keyFilter, { _id: 0, Key: 1 }).lean().exec();
-    const keys = docs.map((d) => String(d.Key));
-
     const result = await AIHistory.deleteMany(keyFilter).exec();
-    const deleted = result.deletedCount ?? 0;
-
-    if (aiClient && keys.length > 0) {
-        const historyManager = aiClient.getHistoryManager();
-        await Promise.all(
-            keys.map((key) =>
-                historyManager.deleteHistory(key).catch((err) => {
-                    if (config.ENABLE_LOGGING) {
-                        log.warn(`Failed to clear cached AI history key '${key}'`, err);
-                    }
-                })
-            )
-        );
-    }
-    return deleted;
+    return result.deletedCount ?? 0;
 }
 
 export async function resetAIHistory(userId: string): Promise<void> {
-    const safeUser = userId.replace(/[:/\\?#%]/g, '_');
-    const suffix = `_user:${safeUser}`;
-    const keyFilter = {
-        $or: [{ Key: `user:${safeUser}` }, { Key: { $regex: `${suffix}$` } }],
-    };
-
-    // Capture keys first so we can also clear in-memory cache in OpenRouter Kit.
-    const docs = await AIHistory.find(keyFilter, { _id: 0, Key: 1 }).lean().exec();
-    const keys = Array.from(new Set([`user:${safeUser}`, ...docs.map((doc) => String(doc.Key))]));
-
-    await AIHistory.deleteMany(keyFilter).exec();
-
-    if (aiClient) {
-        const historyManager = aiClient.getHistoryManager();
-        await Promise.all(
-            keys.map((key) =>
-                historyManager.deleteHistory(key).catch((error) => {
-                    if (config.ENABLE_LOGGING) {
-                        log.warn(`Failed to clear cached AI history key '${key}'`, error);
-                    }
-                })
-            )
-        );
-    }
+    const escaped = userId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    await AIHistory.deleteMany({
+        $or: [{ Key: `user:${userId}` }, { Key: new RegExp(`_user:${escaped}$`) }],
+    }).exec();
 }
 
 export function buildAIGroupId(input: {

@@ -17,9 +17,8 @@ export { getAIGlobalStats, recordAIGlobalUsage } from './GlobalStats.js';
 export {
     clearAIAllowedChannels,
     getAIAllowedChannels,
+    getAIChannelSettings,
     getAIGuildPersona,
-    getEffectivePersonaId,
-    isAIChannelAllowed,
     isAIGuildEnabled,
     setAIAllowedChannels,
     setAIGuildEnabled,

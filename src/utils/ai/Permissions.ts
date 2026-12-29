@@ -1,23 +1,16 @@
 import AIConfig from '../../mongo/AIConfig.js';
-import { getAIUserPersona } from './Users.js';
 
-export async function isAIChannelAllowed(
-    guildId: string | null | undefined,
-    channelId: string | null | undefined
-): Promise<boolean> {
-    if (!(guildId && channelId)) {
-        return true;
-    }
-
-    const cfg = await AIConfig.findOne({ GuildId: guildId }).lean().exec();
-    if (cfg?.Enabled === false) {
-        return false;
-    }
-    const allowed = cfg?.AllowedChannelIds ?? [];
-    if (allowed.length === 0) {
-        return true;
-    }
-    return allowed.includes(channelId);
+/** Check channel access and the server persona against the same settings snapshot. */
+export async function getAIChannelSettings(guildId: string | null | undefined, channelId: string) {
+    const cfg = guildId ? await AIConfig.findOne({ GuildId: guildId }).lean().exec() : null;
+    const allowedChannels = cfg?.AllowedChannelIds ?? [];
+    const enabled = cfg?.Enabled !== false;
+    return {
+        allowed: enabled && (allowedChannels.length === 0 || allowedChannels.includes(channelId)),
+        allowedChannels,
+        enabled,
+        personaId: cfg?.PersonaId?.trim() || 'friendly',
+    };
 }
 
 export async function getAIAllowedChannels(guildId: string): Promise<string[]> {
@@ -63,7 +56,7 @@ export async function setAIAllowedChannels(
 export async function getAIGuildPersona(guildId: string): Promise<string> {
     const cfg = await AIConfig.findOne({ GuildId: guildId }).lean().exec();
     const id = cfg?.PersonaId?.trim();
-    return id && id.length > 0 ? id : 'default';
+    return id && id.length > 0 ? id : 'friendly';
 }
 
 export async function setAIGuildPersona(guildId: string, personaId: string): Promise<string> {
@@ -74,18 +67,4 @@ export async function setAIGuildPersona(guildId: string, personaId: string): Pro
         { upsert: true }
     ).exec();
     return id;
-}
-
-export async function getEffectivePersonaId(
-    userId: string,
-    guildId: string | null | undefined
-): Promise<string> {
-    const userPersona = await getAIUserPersona(userId);
-    if (userPersona) {
-        return userPersona;
-    }
-    if (guildId) {
-        return getAIGuildPersona(guildId);
-    }
-    return 'default';
 }

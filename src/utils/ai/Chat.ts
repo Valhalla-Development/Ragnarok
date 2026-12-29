@@ -2,8 +2,10 @@ import { log } from '../Console.js';
 import {
     aiLogDone,
     aiLogStart,
+    appendAIHistory,
     getClient,
     isAIEnabled,
+    loadAIHistory,
     normalizeResponseContent,
     splitMessages,
 } from './Client.js';
@@ -19,6 +21,7 @@ export async function runAIChat(params: {
     prompt: string;
     displayName?: string;
     personaId?: string;
+    privateReply?: boolean;
     botName: string;
 }): Promise<AIRunResult> {
     if (!isAIEnabled()) {
@@ -32,13 +35,6 @@ export async function runAIChat(params: {
     if (stripped.length < 2) {
         return { message: 'Please enter a query with at least 2 characters.', ok: false };
     }
-    const normalizedDisplayName = params.displayName?.trim();
-    const persona = personas[params.personaId ?? 'friendly'] ?? friendly;
-    const systemPrompt = buildFinalSystemPrompt(
-        persona.system,
-        normalizedDisplayName,
-        params.botName
-    );
 
     const availability = await checkAIAvailability(params.userId).catch(() => {
         log.error('Could not check AI query limits.');
@@ -53,16 +49,27 @@ export async function runAIChat(params: {
 
     let completed = false;
     try {
+        const persona =
+            personas[availability.data.personaId ?? params.personaId ?? 'friendly'] ?? friendly;
+        const history = params.privateReply
+            ? null
+            : await loadAIHistory(params.groupId, params.userId);
+        // Guild nicknames and display names are user-controlled. Keep them in the user turn.
+        const names = JSON.stringify({
+            assistant: params.botName,
+            user: params.displayName?.trim(),
+        });
         const client = getClient();
         const start = Date.now();
         aiLogStart(params.userId, stripped.length);
         const result = await client.chat({
-            group: params.groupId,
-            prompt: stripped,
-            systemPrompt,
+            customMessages: [
+                ...(history?.messages ?? []),
+                { content: `Discord display names: ${names}\n\n${stripped}`, role: 'user' },
+            ],
+            systemPrompt: buildFinalSystemPrompt(persona.system),
             temperature: persona.temperature,
             topP: persona.top_p,
-            user: params.userId,
         });
 
         const content = normalizeResponseContent(result.content);
@@ -72,9 +79,15 @@ export async function runAIChat(params: {
 
         completed = true;
         aiLogDone(result, Date.now() - start);
-        await recordAIGlobalUsage({ cost: result.cost ?? 0, queries: 1 }).catch(() => {
-            log.warn('Could not record AI usage statistics.');
-        });
+        await Promise.all([
+            history &&
+                appendAIHistory(history.id, stripped, content).catch(() => {
+                    log.warn('Could not save AI conversation history.');
+                }),
+            recordAIGlobalUsage({ cost: result.cost ?? 0, queries: 1 }).catch(() => {
+                log.warn('Could not record AI usage statistics.');
+            }),
+        ]);
         return { chunks: splitMessages(content, 1900), ok: true };
     } catch {
         log.error('OpenRouter chat failed.');

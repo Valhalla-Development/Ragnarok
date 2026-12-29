@@ -1,6 +1,7 @@
 export interface AIUserData {
     blacklisted: boolean;
     expiration: number;
+    personaId?: string;
     queriesRemaining: number;
     totalQueries: number;
     whitelisted: boolean;

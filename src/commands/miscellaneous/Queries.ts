@@ -55,7 +55,7 @@ export class Queries {
         const invokerId = interaction.user.id;
         const suffix = `${invokerId}:${target.id}`;
         const data = await getAiUserData(target.id);
-        const maxLimit = Math.max(1, Number(config.MAX_AI_QUERIES_LIMIT || 30));
+        const maxLimit = config.MAX_AI_QUERIES_LIMIT;
         const isAdminUser = isAIAdmin(target.id);
         const unlimited = isAdminUser || data?.whitelisted;
         const activeWindow = data && data.expiration > Date.now();
@@ -96,7 +96,7 @@ export class Queries {
         }
 
         if (invokerId === target.id) {
-            const userPersona = data ? await getAIUserPersona(invokerId) : null;
+            const userPersona = data?.personaId ?? null;
             const personaId =
                 userPersona ??
                 (interaction.guildId ? await getAIGuildPersona(interaction.guildId) : friendly.id);

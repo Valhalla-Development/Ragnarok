@@ -17,13 +17,7 @@ import { Discord, On } from 'discordx';
 import Dad from '../mongo/Dad.js';
 import Honeypot from '../mongo/Honeypot.js';
 import Rock from '../mongo/Rock.js';
-import {
-    buildAIGroupId,
-    getEffectivePersonaId,
-    isAIChannelAllowed,
-    isAIEnabled,
-    runAIChat,
-} from '../utils/ai/Index.js';
+import { buildAIGroupId, getAIChannelSettings, isAIEnabled, runAIChat } from '../utils/ai/Index.js';
 import { log } from '../utils/Console.js';
 import { editHoneypotWarningMessage, resolveHoneypotMode } from '../utils/Honeypot.js';
 import {
@@ -295,18 +289,23 @@ export class MessageCreate {
             if (!(isAIEnabled() && client.user)) {
                 return;
             }
-            if (!(await isAIChannelAllowed(message.guildId, message.channelId))) {
-                return;
-            }
 
             const hasExplicitBotMention = new RegExp(`<@!?${client.user.id}>`).test(
                 message.content
             );
+            if (!(hasExplicitBotMention || message.reference?.messageId)) {
+                return;
+            }
+            // Most replies target other users. Avoid a message fetch when Discord supplied the author.
+            const repliedUser = message.mentions.repliedUser;
+            if (!hasExplicitBotMention && repliedUser && repliedUser.id !== client.user.id) {
+                return;
+            }
             let referencedMessage: Message | null = null;
-            let isReplyingToBot = false;
+            let isReplyingToBot = repliedUser?.id === client.user.id;
             let isReplyingToOtherUser = false;
 
-            if (message.reference?.messageId) {
+            if (message.reference?.messageId && !isReplyingToBot) {
                 referencedMessage = await message.channel.messages
                     .fetch(message.reference.messageId)
                     .catch(() => null);
@@ -320,6 +319,11 @@ export class MessageCreate {
             const isReplyingToSelf = referencedMessage?.author.id === message.author.id;
 
             if (!(hasExplicitBotMention || isReplyingToBot)) {
+                return;
+            }
+
+            const settings = await getAIChannelSettings(message.guildId, message.channelId);
+            if (!settings.allowed) {
                 return;
             }
 
@@ -361,8 +365,10 @@ export class MessageCreate {
 
                 prompt = `${cleanedPrompt || 'The user wants you to respond to the reply target.'}\n\n${instruction}${addressNote}`;
             } else if (isReplyingToSelf && referencedMessage) {
-                // Replying to self - use quoted content
-                prompt = quotedContent;
+                // Preserve the question when a user mentions the bot on their own message.
+                prompt = cleanedPrompt
+                    ? `${cleanedPrompt}\n\nQuoted message: ${quotedContent}`
+                    : quotedContent;
             } else {
                 // Direct message to bot
                 prompt = cleanedPrompt;
@@ -372,7 +378,7 @@ export class MessageCreate {
                 return;
             }
 
-            await message.channel.sendTyping();
+            await message.channel.sendTyping().catch(() => null);
 
             const groupId = buildAIGroupId({
                 channelId: message.channel.id,
@@ -381,15 +387,11 @@ export class MessageCreate {
                 userId: message.author.id,
             });
 
-            const personaId = await getEffectivePersonaId(
-                message.author.id,
-                message.guild?.id ?? null
-            );
             const result = await runAIChat({
                 botName: message.guild?.members.me?.displayName ?? client.user?.displayName,
                 displayName: message.member?.displayName ?? message.author.displayName,
                 groupId,
-                personaId,
+                personaId: settings.personaId,
                 prompt,
                 userId: message.author.id,
             });
@@ -408,7 +410,7 @@ export class MessageCreate {
                 ((hasExplicitBotMention && isReplyingToOtherUser) || isReplyingToSelf);
             if (shouldReplyToReferenced && referencedMessage) {
                 await message.channel.send({
-                    allowedMentions: { parse: [], repliedUser: true },
+                    allowedMentions: { parse: [], repliedUser: false },
                     content: first,
                     reply: { messageReference: referencedMessage.id },
                 });
@@ -418,16 +420,13 @@ export class MessageCreate {
                     content: first,
                 });
             }
-            await Promise.all(
-                rest.map((chunk) =>
-                    message.channel.send({
-                        allowedMentions: { parse: [] },
-                        content: chunk,
-                    })
-                )
-            );
+            for (const content of rest) {
+                await message.channel.send({ allowedMentions: { parse: [] }, content });
+            }
         }
-        await aiChatbot();
+        await aiChatbot().catch(() => {
+            log.warn('Could not complete the AI message reply.');
+        });
 
         /**
          * Easter Eggs
