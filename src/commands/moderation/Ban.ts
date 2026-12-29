@@ -6,11 +6,11 @@ import {
     type CommandInteraction,
     ContainerBuilder,
     type GuildMember,
-    type GuildMemberRoleManager,
     MessageFlags,
     PermissionsBitField,
     SeparatorSpacingSize,
     TextDisplayBuilder,
+    type User,
 } from 'discord.js';
 import {
     ButtonComponent,
@@ -22,9 +22,11 @@ import {
     SlashOption,
 } from 'discordx';
 import { BotHasPerm } from '../../guards/BotHasPerm.js';
+import { UserHasPerm } from '../../guards/UserHasPerm.js';
 import { RagnarokComponent } from '../../utils/Util.js';
 
 type DeleteTimeKey =
+    | 'Keep Messages'
     | 'Previous Hour'
     | 'Previous 6 Hours'
     | 'Previous 12 Hours'
@@ -107,7 +109,10 @@ export class Ban {
         defaultMemberPermissions: [PermissionsBitField.Flags.BanMembers],
         description: 'Ban a user from the server.',
     })
-    @Guard(BotHasPerm([PermissionsBitField.Flags.BanMembers]))
+    @Guard(
+        UserHasPerm([PermissionsBitField.Flags.BanMembers]),
+        BotHasPerm([PermissionsBitField.Flags.BanMembers])
+    )
     async ban(
         @SlashOption({
             description: 'Specify the user to ban.',
@@ -115,13 +120,15 @@ export class Ban {
             required: true,
             type: ApplicationCommandOptionType.User,
         })
-        user: GuildMember,
+        user: GuildMember | User,
         @SlashOption({
             description: 'Provide a reason for the ban.',
+            maxLength: 512,
             name: 'reason',
             type: ApplicationCommandOptionType.String,
         })
         reason: string | undefined,
+        @SlashChoice({ name: 'Keep Messages', value: 'Keep Messages' })
         @SlashChoice({ name: 'Previous Hour', value: 'Previous Hour' })
         @SlashChoice({ name: 'Previous 6 Hours', value: 'Previous 6 Hours' })
         @SlashChoice({ name: 'Previous 12 Hours', value: 'Previous 12 Hours' })
@@ -129,7 +136,7 @@ export class Ban {
         @SlashChoice({ name: 'Previous 3 Days', value: 'Previous 3 Days' })
         @SlashChoice({ name: 'Previous 7 Days', value: 'Previous 7 Days' })
         @SlashOption({
-            description: 'Specify the number of messages to delete from the user.',
+            description: 'Choose how much history to remove. Defaults to the previous hour.',
             name: 'delete_messages',
             type: ApplicationCommandOptionType.String,
         })
@@ -138,6 +145,7 @@ export class Ban {
         client: Client
     ): Promise<void> {
         const deleteTime = {
+            'Keep Messages': 0,
             'Previous 3 Days': 259_200,
             'Previous 6 Hours': 21_600,
             'Previous 7 Days': 604_800,
@@ -150,19 +158,26 @@ export class Ban {
         const deleteMessagesLabel = deleteMessages ?? 'Previous Hour';
         const banReason = reason || 'No reason given.';
 
-        // If user id = message id
+        if (!(interaction.inCachedGuild() && 'roles' in user)) {
+            await RagnarokComponent(interaction, 'Error', 'Select a current server member.', true);
+            return;
+        }
+
+        // Prevent self-moderation.
         if (user.id === interaction.user.id) {
             await RagnarokComponent(interaction, 'Error', 'You cannot ban yourself!', true);
             return;
         }
 
         // Check if the user has a role that is higher than the message author
-        const memberRoles = interaction.member!.roles as GuildMemberRoleManager;
-        if (user.roles.highest.position >= memberRoles.highest.position) {
+        if (
+            interaction.user.id !== interaction.guild.ownerId &&
+            interaction.member.roles.highest.comparePositionTo(user.roles.highest) <= 0
+        ) {
             await RagnarokComponent(
                 interaction,
                 'Error',
-                'You cannot ban someone with a higher role than yourself!',
+                'You cannot ban someone at or above your highest role.',
                 true
             );
             return;
@@ -190,46 +205,49 @@ export class Ban {
         }
 
         // Ban the user
+        await interaction.deferReply();
         try {
-            await interaction.guild!.members.ban(user, {
+            await interaction.guild.members.ban(user, {
                 deleteMessageSeconds: deleteMessage,
                 reason: banReason,
             });
         } catch {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Ban failed. Check role hierarchy and my Ban Members permission.',
-                true
-            );
+            await interaction.editReply({
+                content: 'Ban failed. Check role hierarchy and my Ban Members permission.',
+            });
             return;
         }
 
-        try {
-            const dmContainer = this.buildBanDmContainer({
-                guildName: interaction.guild!.name,
-                moderator: `${interaction.user}`,
-                reason: banReason,
-            });
-            await user.send({ components: [dmContainer], flags: MessageFlags.IsComponentsV2 });
-        } catch {
-            // Do nothing
-        }
-
-        const unbanCustomId = `ban:unban:${interaction.guild!.id}:${user.id}`;
+        const unbanCustomId = `ban:unban:${interaction.guild.id}:${user.id}`;
         const container = this.buildBanContainer({
             deleteMessagesLabel,
-            guildName: interaction.guild!.name,
+            guildName: interaction.guild.name,
             moderator: `${interaction.user}`,
             reason: banReason,
             target: user,
             unbanCustomId,
         });
 
-        await interaction.reply({
+        await interaction.editReply({
+            allowedMentions: { parse: [] },
             components: [container],
             flags: MessageFlags.IsComponentsV2,
         });
+
+        try {
+            const dmContainer = this.buildBanDmContainer({
+                guildName: interaction.guild.name,
+                moderator: `${interaction.user}`,
+                reason: banReason,
+            });
+            await user.send({
+                allowedMentions: { parse: [] },
+                components: [dmContainer],
+                flags: MessageFlags.IsComponentsV2,
+            });
+        } catch {
+            // Do nothing
+        }
     }
 
     @ButtonComponent({ id: /^ban:unban:\d+:\d+$/ })
@@ -253,15 +271,14 @@ export class Ban {
             return;
         }
 
+        await interaction.deferUpdate();
         try {
             await interaction.guild.members.unban(userId);
         } catch {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Unban failed. The user may already be unbanned, or I lack permission.',
-                true
-            );
+            await interaction.followUp({
+                content: 'Unban failed. The user may already be unbanned, or I lack permission.',
+                flags: MessageFlags.Ephemeral,
+            });
             return;
         }
 
@@ -289,7 +306,8 @@ export class Ban {
             .addSeparatorComponents((s) => s.setSpacing(SeparatorSpacingSize.Small))
             .addActionRowComponents((row) => row.addComponents(disabledButton));
 
-        await interaction.update({
+        await interaction.editReply({
+            allowedMentions: { parse: [] },
             components: [container],
             flags: MessageFlags.IsComponentsV2,
         });

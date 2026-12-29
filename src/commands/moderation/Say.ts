@@ -4,11 +4,12 @@ import {
     ChannelType,
     type CommandInteraction,
     codeBlock,
-    type GuildMember,
+    MessageFlags,
     PermissionsBitField,
     type TextChannel,
 } from 'discord.js';
-import { Discord, Slash, SlashOption } from 'discordx';
+import { Discord, Guard, Slash, SlashOption } from 'discordx';
+import { UserHasPerm } from '../../guards/UserHasPerm.js';
 import { RagnarokComponent } from '../../utils/Util.js';
 
 @Discord()
@@ -25,6 +26,7 @@ export class Say {
         defaultMemberPermissions: [PermissionsBitField.Flags.ManageMessages],
         description: 'Send a message as the bot',
     })
+    @Guard(UserHasPerm([PermissionsBitField.Flags.ManageMessages]))
     async say(
         @SlashOption({
             description: 'The message to send',
@@ -37,41 +39,54 @@ export class Say {
         input: string,
         @SlashOption({
             description: 'The channel to send the message in (optional)',
+            channelTypes: [ChannelType.GuildText],
             name: 'channel',
             type: ApplicationCommandOptionType.Channel,
         })
         channel: TextChannel | undefined,
         interaction: CommandInteraction
     ): Promise<void> {
-        if (!interaction.channel || interaction.channel.type !== ChannelType.GuildText) {
-            return;
-        }
-
         const targetChannel = channel ?? interaction.channel;
-        const member = interaction.member as GuildMember;
-
-        if (!member.permissionsIn(targetChannel).has(PermissionsBitField.Flags.SendMessages)) {
+        if (!interaction.inCachedGuild() || targetChannel?.type !== ChannelType.GuildText) {
             await RagnarokComponent(
                 interaction,
                 'Error',
-                `You do not have permission to send messages to ${targetChannel}`,
+                'Please choose a server text channel.',
                 true
             );
             return;
         }
 
-        try {
-            if (targetChannel.type !== ChannelType.GuildText) {
-                await RagnarokComponent(
-                    interaction,
-                    'Error',
-                    'Please input a valid **Text** channel.',
-                    true
-                );
-                return;
-            }
+        const required = [
+            PermissionsBitField.Flags.ViewChannel,
+            PermissionsBitField.Flags.SendMessages,
+        ];
+        if (
+            !interaction.member
+                .permissionsIn(targetChannel)
+                .has([...required, PermissionsBitField.Flags.ManageMessages])
+        ) {
+            await RagnarokComponent(
+                interaction,
+                'Error',
+                'You need permission to view, send and manage messages in the destination channel.',
+                true
+            );
+            return;
+        }
+        if (!interaction.guild.members.me?.permissionsIn(targetChannel).has(required)) {
+            await RagnarokComponent(
+                interaction,
+                'Error',
+                'I need permission to view and send messages in the destination channel.',
+                true
+            );
+            return;
+        }
 
-            await targetChannel.send(input);
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        try {
+            await targetChannel.send({ content: input, allowedMentions: { parse: [] } });
 
             await RagnarokComponent(
                 interaction,
@@ -79,11 +94,11 @@ export class Say {
                 `The following message has been posted in ${targetChannel}\n\n${codeBlock('text', input)}`,
                 true
             );
-        } catch (error) {
+        } catch {
             await RagnarokComponent(
                 interaction,
                 'Error',
-                `An error occurred\n${codeBlock('text', `${error}`)}`,
+                'Could not send that message. Check my channel permissions.',
                 true
             );
         }

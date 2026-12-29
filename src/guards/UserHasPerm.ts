@@ -1,28 +1,30 @@
-import { type CommandInteraction, PermissionsBitField } from 'discord.js';
+import {
+    type CommandInteraction,
+    type MessageComponentInteraction,
+    MessageFlags,
+    PermissionsBitField,
+} from 'discord.js';
 import type { GuardFunction } from 'discordx';
-import { RagnarokComponent } from '../utils/Util.js';
 
 /**
- * Checks if the interaction user has the required permissions before executing a command.
+ * Check current permissions, including channel overrides, on commands and their controls.
  * @param requiredPermissions An array of bigint values representing the required permissions.
  * @returns A GuardFunction to be used as middleware in Discord interactions.
  */
-export function UserHasPerm(requiredPermissions: bigint[]): GuardFunction<CommandInteraction> {
+export function UserHasPerm(
+    requiredPermissions: bigint[]
+): GuardFunction<CommandInteraction | MessageComponentInteraction> {
     return async (interaction, _client, next) => {
-        const permissions = interaction.member?.permissions as PermissionsBitField | undefined;
         const missingPermissions = requiredPermissions.filter(
-            (permission) => !permissions?.has(permission)
+            (permission) => !interaction.memberPermissions?.has(permission)
         );
 
         if (missingPermissions.length > 0) {
             const permissionNames = new PermissionsBitField(missingPermissions).toArray();
-
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                `You lack the following permissions required for this action: \`${permissionNames.join(', ')}\``,
-                true
-            );
+            await interaction.reply({
+                content: `You need the following permissions for this action: \`${permissionNames.join(', ')}\`.`,
+                flags: MessageFlags.Ephemeral,
+            });
             return;
         }
 

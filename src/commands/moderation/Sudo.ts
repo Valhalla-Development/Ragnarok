@@ -3,12 +3,16 @@ import {
     ApplicationCommandOptionType,
     ChannelType,
     type CommandInteraction,
-    codeBlock,
     type GuildMember,
+    MessageFlags,
     PermissionsBitField,
+    type User,
+    type Webhook,
 } from 'discord.js';
 import { Discord, Guard, Slash, SlashOption } from 'discordx';
 import { BotHasPerm } from '../../guards/BotHasPerm.js';
+import { UserHasPerm } from '../../guards/UserHasPerm.js';
+import { log } from '../../utils/Console.js';
 import { RagnarokComponent } from '../../utils/Util.js';
 
 @Discord()
@@ -23,9 +27,15 @@ export class Sudo {
      */
     @Slash({
         defaultMemberPermissions: [PermissionsBitField.Flags.ManageMessages],
-        description: 'Send a message as the bot',
+        description: 'Send a message using a member’s avatar and name via a temporary webhook.',
     })
-    @Guard(BotHasPerm([PermissionsBitField.Flags.ManageWebhooks]))
+    @Guard(
+        UserHasPerm([
+            PermissionsBitField.Flags.ManageMessages,
+            PermissionsBitField.Flags.SendMessages,
+        ]),
+        BotHasPerm([PermissionsBitField.Flags.ManageWebhooks])
+    )
     async sudo(
         @SlashOption({
             description: 'The user to send the message as',
@@ -33,7 +43,7 @@ export class Sudo {
             required: true,
             type: ApplicationCommandOptionType.User,
         })
-        user: GuildMember,
+        user: GuildMember | User,
         @SlashOption({
             description: 'The message to send as the user',
             maxLength: 1000,
@@ -45,7 +55,7 @@ export class Sudo {
         input: string,
         interaction: CommandInteraction
     ): Promise<void> {
-        if (interaction.channel!.type !== ChannelType.GuildText) {
+        if (interaction.channel?.type !== ChannelType.GuildText) {
             await RagnarokComponent(
                 interaction,
                 'Error',
@@ -55,29 +65,36 @@ export class Sudo {
             return;
         }
 
-        await interaction
-            .channel!.createWebhook({
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        let webhook: Webhook | undefined;
+        try {
+            webhook = await interaction.channel.createWebhook({
                 avatar: user.displayAvatarURL({ extension: 'png' }),
                 name: user.displayName,
-                reason: 'Ragnarok sudo command',
-            })
-            .then(async (webhook) => {
-                await interaction.deferReply();
-                await interaction.deleteReply();
-
-                webhook.send(input);
-
-                setTimeout(() => {
-                    webhook.delete();
-                }, 3000);
-            })
-            .catch(async (error) => {
-                await RagnarokComponent(
-                    interaction,
-                    'Error',
-                    `An error occurred\n${codeBlock('text', `${error}`)}`,
-                    true
-                );
+                reason: `Ragnarok sudo requested by ${interaction.user.id}`,
             });
+            await webhook.send({ allowedMentions: { parse: [] }, content: input });
+        } catch {
+            await RagnarokComponent(
+                interaction,
+                'Error',
+                'Could not post that message. Check the display name and my webhook permissions.',
+                true
+            );
+            return;
+        } finally {
+            // Never include a webhook URL or token in errors or logs.
+            if (webhook) {
+                await webhook
+                    .delete()
+                    .catch(() =>
+                        log.warn(
+                            `Failed to remove a temporary webhook in channel ${interaction.channelId}`
+                        )
+                    );
+            }
+        }
+
+        await RagnarokComponent(interaction, 'Success', 'Message posted.', true);
     }
 }

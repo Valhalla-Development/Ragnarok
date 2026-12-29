@@ -2,14 +2,15 @@ import { Category } from '@discordx/utilities';
 import {
     ApplicationCommandOptionType,
     type CommandInteraction,
-    codeBlock,
     type GuildMember,
-    type GuildMemberRoleManager,
+    MessageFlags,
     PermissionsBitField,
     type Role,
+    type User,
 } from 'discord.js';
 import { Discord, Guard, Slash, SlashOption } from 'discordx';
 import { BotHasPerm } from '../../guards/BotHasPerm.js';
+import { UserHasPerm } from '../../guards/UserHasPerm.js';
 import { log } from '../../utils/Console.js';
 import { RagnarokComponent } from '../../utils/Util.js';
 
@@ -27,7 +28,10 @@ export class AddRole {
         defaultMemberPermissions: [PermissionsBitField.Flags.ManageRoles],
         description: 'Add a role to a specified user.',
     })
-    @Guard(BotHasPerm([PermissionsBitField.Flags.ManageRoles]))
+    @Guard(
+        UserHasPerm([PermissionsBitField.Flags.ManageRoles]),
+        BotHasPerm([PermissionsBitField.Flags.ManageRoles])
+    )
     async addrole(
         @SlashOption({
             description: 'User to add the role to',
@@ -35,7 +39,7 @@ export class AddRole {
             required: true,
             type: ApplicationCommandOptionType.User,
         })
-        user: GuildMember,
+        user: GuildMember | User,
         @SlashOption({
             description: 'Role to add to the user',
             name: 'role',
@@ -45,21 +49,37 @@ export class AddRole {
         role: Role,
         interaction: CommandInteraction
     ): Promise<void> {
+        if (!(interaction.inCachedGuild() && 'roles' in user)) {
+            await RagnarokComponent(interaction, 'Error', 'Select a current server member.', true);
+            return;
+        }
         const targetMember = user;
 
-        if (targetMember.id === interaction.member!.user.id) {
+        if (targetMember.id === interaction.user.id) {
             await RagnarokComponent(interaction, 'Error', 'You cannot give yourself a role!', true);
             return;
         }
 
         try {
-            const memberRoles = interaction.member!.roles as GuildMemberRoleManager;
-
-            if (role.position >= memberRoles.highest.position) {
+            if (role.id === interaction.guild.id || !role.editable) {
                 await RagnarokComponent(
                     interaction,
                     'Error',
-                    'You cannot give a user a role that is equal or greater than your own!',
+                    'Choose an unmanaged role below my highest role.',
+                    true
+                );
+                return;
+            }
+
+            if (
+                interaction.user.id !== interaction.guild.ownerId &&
+                (interaction.member.roles.highest.comparePositionTo(role) <= 0 ||
+                    !interaction.member.permissions.has(role.permissions))
+            ) {
+                await RagnarokComponent(
+                    interaction,
+                    'Error',
+                    'Choose a role below your highest role that grants only permissions you hold.',
                     true
                 );
                 return;
@@ -76,12 +96,14 @@ export class AddRole {
                 return;
             }
 
-            await targetMember.roles.add(role);
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            await targetMember.roles.add(role, `Requested by ${interaction.user.id}`);
 
             await RagnarokComponent(
                 interaction,
                 'Success',
-                `I have added the ${role} role to ${targetMember}`
+                `I have added the ${role} role to ${targetMember}`,
+                true
             );
         } catch (error) {
             log.error('Failed to add role', error);
@@ -89,7 +111,7 @@ export class AddRole {
             await RagnarokComponent(
                 interaction,
                 'Error',
-                `An error occurred\n${codeBlock('text', `${error}`)}`,
+                'Could not add this role. Check role hierarchy and my Manage Roles permission.',
                 true
             );
         }

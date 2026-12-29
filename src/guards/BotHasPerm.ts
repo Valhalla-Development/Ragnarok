@@ -10,7 +10,7 @@ import { RagnarokComponent } from '../utils/Util.js';
 export function BotHasPerm(requiredPermissions: bigint[]): GuardFunction<CommandInteraction> {
     return async (interaction, _client, next) => {
         const missingPermissions = requiredPermissions.filter(
-            (permission) => !interaction.guild?.members.me?.permissions.has(permission)
+            (permission) => !interaction.appPermissions.has(permission)
         );
 
         if (missingPermissions.length > 0) {
