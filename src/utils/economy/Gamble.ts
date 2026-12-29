@@ -1,258 +1,148 @@
 import {
     ActionRowBuilder,
     ButtonBuilder,
-    ButtonInteraction,
+    type ButtonInteraction,
     ButtonStyle,
-    ContainerBuilder,
     MessageFlags,
     ModalBuilder,
     type ModalSubmitInteraction,
-    SeparatorSpacingSize,
-    TextDisplayBuilder,
     TextInputBuilder,
     TextInputStyle,
 } from 'discord.js';
-import type { Client } from 'discordx';
-import { RagnarokComponent } from '../Util.js';
-import { buildGambleMenuContainer } from './GambleMenu.js';
-import { getOrCreateBalance } from './Profile.js';
-import { scheduleEconomyViewTimer } from './SessionTimers.js';
-import type { ButtonRows } from './Types.js';
+import Balance from '../../mongo/Balance.js';
+import { RagnarokComponent, RagnarokContainer } from '../Util.js';
 
-// Add timeout duration property (in milliseconds)
-const commandTimeout = 10_000; // 10 seconds
+const expiredRound = 'This round has ended. Choose Coin Flip to place another wager.';
 
-/**
- * This method sets the state of a button.
- * @param button - The button to set the state for.
- * @param rows - All button rows to iterate through
- */
-function setButtonState(button: ButtonBuilder, rows: ButtonRows) {
-    // Loop through all buttons in the rows
-    for (const row of rows) {
-        for (const otherButton of row.components) {
-            // If the button is not the provided 'button', set its style to primary and enable it
-            if (otherButton !== button) {
-                otherButton.setStyle(ButtonStyle.Primary);
-                otherButton.setDisabled(false);
-            }
+/** Each panel handles one outstanding modal or wager at a time. */
+export class CoinFlip {
+    private round?: { id: string; amount?: number };
+
+    cancel() {
+        this.round = undefined;
+    }
+
+    async play(
+        interaction: ModalSubmitInteraction | ButtonInteraction,
+        coinflipButton: ButtonBuilder,
+        homeButton: ButtonBuilder
+    ) {
+        const userId = interaction.user.id;
+        const back = ButtonBuilder.from(homeButton.toJSON())
+            .setDisabled(false)
+            .setStyle(ButtonStyle.Primary);
+
+        if (interaction.isModalSubmit()) {
+            await this.placeBet(interaction, back);
+            return;
         }
-    }
 
-    // Disable the provided 'button' and set its style to success.
-    button.setDisabled(true);
-    button.setStyle(ButtonStyle.Success);
-}
+        // The launch button ends in the player ID. Only a choice has a round ID.
+        if (interaction.customId === `economy_coinflip_${userId}`) {
+            this.round = { id: interaction.id };
+            const field = new TextInputBuilder()
+                .setCustomId('amountField')
+                .setLabel('Whole coins to bet from your bank')
+                .setPlaceholder('100')
+                .setStyle(TextInputStyle.Short)
+                .setMaxLength(21)
+                .setRequired(true);
+            await interaction.showModal(
+                new ModalBuilder()
+                    .setTitle('Coin Flip')
+                    .setCustomId(`coinflipAmount_${interaction.id}_${userId}`)
+                    .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(field))
+            );
+            return;
+        }
 
-/**
- * Asynchronously handles the coinflip interaction.
- * @param interaction - The ModalSubmitInteraction or ButtonInteraction triggering the coinflip function.
- * @param client - The Discord client.
- * @param coinflipButton - The coinflip button instance
- * @param homeButton - The home button instance
- * @param rows - Button rows for state management
- * @param buttons - All button instances
- * @param amount - The amount to bet, default is null.
- * @param option - The chosen option (heads or tails), default is null.
- */
-export async function handleCoinflip(
-    interaction: ModalSubmitInteraction | ButtonInteraction,
-    _client: Client,
-    coinflipButton: ButtonBuilder,
-    homeButton: ButtonBuilder,
-    rows: ButtonRows,
-    _buttons: {
-        baltopButton: ButtonBuilder;
-        gambleButton?: ButtonBuilder;
-        depositButton: ButtonBuilder;
-        heistButton: ButtonBuilder;
-        fishButton: ButtonBuilder;
-        farmButton: ButtonBuilder;
-        itemsButton: ButtonBuilder;
-        claimButton: ButtonBuilder;
-        withdrawButton: ButtonBuilder;
-    },
-    amount: string | null,
-    option: string | null,
-    userId: string
-) {
-    // Set the state of the coinflip button first if it's a button interaction
-    if (interaction instanceof ButtonInteraction) {
-        setButtonState(coinflipButton, rows);
-    }
+        const [, , side, id] = interaction.customId.split('_');
+        if ((side !== 'heads' && side !== 'tails') || !this.round?.amount || this.round.id !== id) {
+            await RagnarokComponent(interaction, 'Error', expiredRound, true);
+            return;
+        }
 
-    // Fetch user's balance based on their ID and guild ID
-    const balance = await getOrCreateBalance(interaction);
-
-    // If balance is not found, show an error message and return
-    if (!balance) {
-        await RagnarokComponent(
-            interaction,
-            'Error',
-            'No economy profile found. Send a message in this server to create one, then retry coinflip.',
-            true
+        // Consume before the first await so simultaneous clicks cannot settle twice.
+        const { amount } = this.round;
+        this.cancel();
+        await interaction.deferUpdate();
+        const answer = Math.random() < 0.5 ? 'heads' : 'tails';
+        const won = answer === side;
+        const delta = won ? amount : -amount;
+        const balance = await Balance.findOneAndUpdate(
+            { Bank: { $gte: amount }, IdJoined: `${userId}-${interaction.guild!.id}` },
+            { $inc: { Bank: delta, Total: delta } },
+            { projection: { Bank: 1 }, returnDocument: 'after' }
         );
-        return;
+
+        const result = balance
+            ? RagnarokContainer(
+                  won ? '✅ Coin Flip Victory' : '❌ Coin Flip Defeat',
+                  [
+                      `> The coin landed on **${answer}**. You chose **${side}**.`,
+                      `> You ${won ? 'won' : 'lost'} 💰 \`${amount.toLocaleString('en')}\`.`,
+                      `> Bank balance: 💰 \`${balance.Bank?.toLocaleString('en')}\``,
+                  ].join('\n')
+              )
+            : RagnarokContainer(
+                  'Coin Flip Cancelled',
+                  'Your bank no longer covers this wager. No coins changed hands.'
+              );
+        result.addActionRowComponents((row) =>
+            row.addComponents(
+                ButtonBuilder.from(coinflipButton.toJSON())
+                    .setDisabled(false)
+                    .setLabel('Play Again'),
+                back
+            )
+        );
+        await interaction.editReply({ components: [result], flags: MessageFlags.IsComponentsV2 });
     }
 
-    // If no amount and option are provided and the interaction is a ButtonInteraction, show a modal for specifying an amount
-    if (!(amount || option) && interaction instanceof ButtonInteraction) {
-        const coinflipModal = new ModalBuilder()
-            .setTitle('Coin Flip Amount')
-            .setCustomId(`coinflipAmount_${userId}`);
-
-        const amountField = new TextInputBuilder()
-            .setCustomId('amountField')
-            .setLabel('Amount to bet')
-            .setPlaceholder('2850')
-            .setStyle(TextInputStyle.Short)
-            .setMinLength(2)
-            .setRequired(true);
-
-        const coinRow = new ActionRowBuilder<TextInputBuilder>().addComponents(amountField);
-
-        coinflipModal.addComponents(coinRow);
-
-        await interaction.showModal(coinflipModal);
-        return;
-    }
-
-    // Define buttons for heads, tails, and cancel
-    const headsButton = new ButtonBuilder()
-        .setLabel('Heads!')
-        .setStyle(ButtonStyle.Primary)
-        .setCustomId(`economy_coinflip_heads_${userId}`);
-
-    const tailsButton = new ButtonBuilder()
-        .setLabel('Tails!')
-        .setStyle(ButtonStyle.Primary)
-        .setCustomId(`economy_coinflip_tails_${userId}`);
-
-    const backButton = ButtonBuilder.from(homeButton.toJSON())
-        .setDisabled(false)
-        .setStyle(ButtonStyle.Primary);
-
-    const buildContainer = (title: string, content: string, includeRow = true) => {
-        const header = new TextDisplayBuilder().setContent(title);
-        const body = new TextDisplayBuilder().setContent(content);
-
-        const container = new ContainerBuilder()
-            .addTextDisplayComponents(header)
-            .addSeparatorComponents((s) => s.setSpacing(SeparatorSpacingSize.Small))
-            .addTextDisplayComponents(body);
-
-        if (includeRow) {
-            container
-                .addSeparatorComponents((s) => s.setSpacing(SeparatorSpacingSize.Small))
-                .addActionRowComponents((row) =>
-                    row.addComponents(headsButton, tailsButton, backButton)
-                );
+    private async placeBet(interaction: ModalSubmitInteraction, back: ButtonBuilder) {
+        const round = this.round;
+        if (
+            !round ||
+            round.amount ||
+            interaction.customId !== `coinflipAmount_${round.id}_${interaction.user.id}`
+        ) {
+            await RagnarokComponent(interaction, 'Error', expiredRound, true);
+            return;
         }
 
-        return container;
-    };
-
-    // If no option provided, check for valid amount and sufficient balance, then start the coin flip
-    if (option) {
-        // If option is provided, determine win or loss, update balance, and display result
-        const flip = ['heads', 'tails'];
-        const answer = flip[Math.floor(Math.random() * flip.length)];
-
-        headsButton.setDisabled(true);
-        headsButton.setStyle(ButtonStyle.Success);
-        tailsButton.setDisabled(true);
-        tailsButton.setStyle(ButtonStyle.Success);
-
-        // Update balance based on win or loss
-        if (option === answer) {
-            balance.Bank = Number(balance.Bank ?? 0) + Number(amount);
-            balance.Total = Number(balance.Total ?? 0) + Number(amount);
-        } else {
-            balance.Bank = Number(balance.Bank ?? 0) - Number(amount);
-            balance.Total = Number(balance.Total ?? 0) - Number(amount);
-        }
-
-        await interaction.deferReply();
-        await interaction.deleteReply();
-
-        const wager = Number(amount);
-        const won = option === answer;
-
-        const resultTitle = won ? '# ✅ Coin Flip — Victory' : '# ❌ Coin Flip — Defeat';
-        const resultBody = won
-            ? `> ${interaction.user} won!\n> 💰 \`${wager.toLocaleString(
-                  'en'
-              )}\` has been credited to your Bank.`
-            : `> ${interaction.user} lost.\n> 💰 \`${wager.toLocaleString('en')}\` was deducted from your Bank.`;
-
-        const resultContainer = buildContainer(resultTitle, resultBody, true);
-
-        await interaction.message?.edit({
-            components: [resultContainer],
-            files: [],
-            flags: MessageFlags.IsComponentsV2,
-        });
-        await balance.save();
-
-        // Reset back to the Gamble menu after a delay
-        if (interaction instanceof ButtonInteraction) {
-            scheduleEconomyViewTimer(interaction.message?.id, commandTimeout, async () => {
-                // Reset all buttons to primary style and enabled
-                for (const row of rows) {
-                    for (const button of row.components) {
-                        button.setStyle(ButtonStyle.Primary);
-                        button.setDisabled(false);
-                    }
-                }
-
-                const gambleMenu = buildGambleMenuContainer({
-                    coinflipButton,
-                    homeButton,
-                });
-
-                await interaction.message?.edit({
-                    components: [gambleMenu],
-                    files: [],
-                    flags: MessageFlags.IsComponentsV2,
-                });
-            });
-        }
-    } else {
-        if (Number.isNaN(Number(amount))) {
+        const input = interaction.fields.getTextInputValue('amountField').trim();
+        const amount = Number(input.replaceAll(',', ''));
+        if (
+            !(
+                /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(input) &&
+                Number.isSafeInteger(amount) &&
+                amount > 0
+            )
+        ) {
+            this.cancel();
             await RagnarokComponent(
                 interaction,
                 'Error',
-                'The specified amount was not a valid number.',
+                'Enter a positive whole number of coins.',
                 true
             );
             return;
         }
 
-        const bankAmount = Number(balance.Bank ?? 0);
-        if (Number(amount) > bankAmount) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                `You do not have enough to bet 💰 \`${Number(amount).toLocaleString(
-                    'en'
-                )}\`, you have 💰 \`${bankAmount.toLocaleString('en')}\` available in your Bank.`,
-                true
-            );
-            return;
-        }
-
-        const initialContainer = buildContainer(
-            '# 🪙 Coin Flip',
-            `> ${interaction.user} wagered 💰 \`${Number(amount).toLocaleString(
-                'en'
-            )}\`.\n> Choose **Heads** or **Tails**.`,
-            true
+        round.amount = amount;
+        const choice = (side: 'heads' | 'tails') =>
+            new ButtonBuilder()
+                .setLabel(side === 'heads' ? 'Heads' : 'Tails')
+                .setStyle(ButtonStyle.Primary)
+                .setCustomId(`economy_coinflip_${side}_${round.id}_${interaction.user.id}`);
+        const prompt = RagnarokContainer(
+            '🪙 Coin Flip',
+            `> Wager: 💰 \`${amount.toLocaleString('en')}\`\n> Choose **Heads** or **Tails** to play, or go back to cancel.`
+        ).addActionRowComponents((row) =>
+            row.addComponents(choice('heads'), choice('tails'), back)
         );
-
-        await interaction.message?.edit({
-            components: [initialContainer],
-            files: [],
-            flags: MessageFlags.IsComponentsV2,
-        });
+        if (interaction.isFromMessage()) {
+            await interaction.update({ components: [prompt], flags: MessageFlags.IsComponentsV2 });
+        }
     }
 }

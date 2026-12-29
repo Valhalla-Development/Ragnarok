@@ -21,7 +21,7 @@ import { handleClaim } from './economy/Claims.js';
 import { ecoPrices } from './economy/Config.js';
 import { handleFarm } from './economy/Farm.js';
 import { handleFish } from './economy/Fish.js';
-import { handleCoinflip } from './economy/Gamble.js';
+import { CoinFlip } from './economy/Gamble.js';
 import { showGambleMenu } from './economy/GambleMenu.js';
 import { handleHarvest } from './economy/Harvest.js';
 import { handleHeist } from './economy/Heist.js';
@@ -55,7 +55,7 @@ export class Economy {
     private selectedCrop: CropType = 'corn';
     private selectedPlantAmount = 1;
     userId: string;
-    coinflipAmount: string | null = null;
+    private readonly game = new CoinFlip();
 
     constructor(userId: string) {
         this.userId = userId;
@@ -196,7 +196,8 @@ export class Economy {
      * Asynchronously handles the home interaction (Command or Button).
      */
     async home(interaction: CommandInteraction | ButtonInteraction) {
-        await handleHome(interaction, this.getButtons());
+        this.game.cancel();
+        return await handleHome(interaction, this.getButtons());
     }
 
     /**
@@ -249,37 +250,12 @@ export class Economy {
         await handleClaim(interaction, this.claimButton, this.rows, this.getButtons());
     }
 
-    /**
-     * Asynchronously handles the coinflip interaction.
-     */
-    async coinflip(
-        interaction: ModalSubmitInteraction | ButtonInteraction,
-        client: Client,
-        amount: string | null = null,
-        option: string | null = null
-    ) {
-        if (amount) {
-            this.coinflipAmount = amount;
-        }
-
-        await handleCoinflip(
-            interaction,
-            client,
-            this.coinflipButton,
-            this.homeButton,
-            this.rows,
-            this.getButtons(),
-            amount ?? this.coinflipAmount,
-            option,
-            this.userId
-        );
+    async coinflip(interaction: ModalSubmitInteraction | ButtonInteraction) {
+        await this.game.play(interaction, this.coinflipButton, this.homeButton);
     }
 
-    /**
-     * Shows the gambling menu (currently: Coin Flip).
-     * Coin flip behavior itself is unchanged; selecting it will run the existing modal-based flow.
-     */
     async gamble(interaction: ButtonInteraction): Promise<void> {
+        this.game.cancel();
         await showGambleMenu(interaction, {
             coinflipButton: this.coinflipButton,
             homeButton: this.homeButton,

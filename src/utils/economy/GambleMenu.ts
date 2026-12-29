@@ -15,10 +15,7 @@ export async function showGambleMenu(
 ): Promise<void> {
     const container = buildGambleMenuContainer(buttons);
 
-    await interaction.deferReply();
-    await interaction.deleteReply();
-
-    await interaction.message.edit({
+    await interaction.update({
         components: [container],
         files: [],
         flags: MessageFlags.IsComponentsV2,

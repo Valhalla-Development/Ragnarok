@@ -28,19 +28,58 @@ import { RagnarokComponent } from '../../utils/Util.js';
 @Discord()
 @Category('Economy')
 export class EconomyCommand {
-    private readonly sessions = new Map<string, Economy>();
+    // A player can have different selections and wagers open in several panels.
+    private readonly sessions = new Map<
+        string,
+        { instance: Economy; timer: ReturnType<typeof setTimeout> }
+    >();
 
-    /**
-     * Access to the economy module.
-     * @param interaction - The command interaction.
-     * @param client - The Discord client.
-     */
-    @Slash({ description: 'Access to the economy module' })
+    @Slash({ description: 'Manage your bank, claim rewards and play economy games' })
     async economy(interaction: CommandInteraction): Promise<void> {
-        const economyInstance = new Economy(interaction.user.id);
-        this.sessions.set(interaction.user.id, economyInstance);
+        const instance = new Economy(interaction.user.id);
+        const message = await instance.home(interaction);
+        if (!message) {
+            return;
+        }
 
-        await economyInstance.home(interaction);
+        const messageId = message.id;
+        const timer = setTimeout(() => {
+            this.sessions.delete(messageId);
+            clearEconomyViewTimer(messageId);
+        }, 15 * 60_000);
+        this.sessions.set(messageId, { instance, timer: timer.unref() });
+    }
+
+    private async getSession(
+        interaction:
+            | ButtonInteraction
+            | ModalSubmitInteraction
+            | StringSelectMenuInteraction
+            | UserSelectMenuInteraction
+    ): Promise<Economy | undefined> {
+        const messageId = interaction.message?.id;
+        const session = messageId ? this.sessions.get(messageId) : undefined;
+        if (!session) {
+            await RagnarokComponent(
+                interaction,
+                'Error',
+                'This panel expired. Run `/economy` to open a new one.',
+                true
+            );
+            return;
+        }
+        if (session.instance.userId !== interaction.user.id) {
+            await RagnarokComponent(
+                interaction,
+                'Error',
+                'This panel belongs to another player. Run `/economy` for your own controls.',
+                true
+            );
+            return;
+        }
+        session.timer.refresh();
+        clearEconomyViewTimer(messageId);
+        return session.instance;
     }
 
     /**
@@ -50,33 +89,12 @@ export class EconomyCommand {
      */
     @ButtonComponent({ id: /^economy_.*/ })
     async buttonInteraction(interaction: ButtonInteraction, client: Client) {
-        clearEconomyViewTimer(interaction.message.id);
+        const instance = await this.getSession(interaction);
+        if (!instance) {
+            return;
+        }
 
         const customIdParts = interaction.customId.split('_');
-        const userId = customIdParts.at(-1);
-
-        if (userId !== interaction.user.id) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Only the command executor can select an option.',
-                true
-            );
-            return;
-        }
-
-        const instance = this.sessions.get(userId);
-
-        if (!instance) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Session expired. Please run /economy again to refresh your controls.',
-                true
-            );
-            return;
-        }
-
         if (interaction.customId.startsWith('economy_plant_confirm')) {
             await instance.processPlant(interaction);
             return;
@@ -100,7 +118,12 @@ export class EconomyCommand {
         }
 
         const actionMap = new Map([
-            ['home', async () => instance.home(interaction)],
+            [
+                'home',
+                async () => {
+                    await instance.home(interaction);
+                },
+            ],
             ['baltop', async () => instance.baltop(interaction)],
             ['deposit', async () => instance.deposit(interaction)],
             ['withdraw', async () => instance.withdraw(interaction)],
@@ -110,7 +133,7 @@ export class EconomyCommand {
             [
                 'coinflip',
                 async () => {
-                    await instance.coinflip(interaction, client, null, customIdParts[2] || null);
+                    await instance.coinflip(interaction);
                 },
             ],
             ['heist', async () => instance.heist(interaction)],
@@ -131,75 +154,21 @@ export class EconomyCommand {
     /**
      * Handles modal submit event
      * @param interaction - The ModalSubmitInteraction object that represents the user's interaction with the modal.
-     * @param client - The Discord client.
      */
     @ModalComponent({ id: /^coinflipAmount/ })
-    async modalSubmit(interaction: ModalSubmitInteraction, client: Client): Promise<void> {
-        if (!interaction.message) {
-            return;
-        }
-        clearEconomyViewTimer(interaction.message.id);
-
-        const customIdParts = interaction.customId.split('_');
-        const userId = customIdParts.at(-1);
-
-        if (userId !== interaction.user.id) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Only the command executor can submit this form.',
-                true
-            );
-            return;
-        }
-
-        const instance = this.sessions.get(userId);
-
+    async modalSubmit(interaction: ModalSubmitInteraction): Promise<void> {
+        const instance = await this.getSession(interaction);
         if (!instance) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Session expired. Please run /economy again to refresh your controls.',
-                true
-            );
             return;
         }
 
-        await interaction.deferReply();
-        const amount = interaction.fields.getTextInputValue('amountField');
-        await instance.coinflip(interaction, client, amount);
-        await interaction.deleteReply();
+        await instance.coinflip(interaction);
     }
 
     @ModalComponent({ id: /^economy_withdraw_modal_.*/ })
     async withdrawModal(interaction: ModalSubmitInteraction): Promise<void> {
-        if (!interaction.message) {
-            return;
-        }
-        clearEconomyViewTimer(interaction.message.id);
-
-        const customIdParts = interaction.customId.split('_');
-        const userId = customIdParts.at(-1);
-
-        if (userId !== interaction.user.id) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Only the command executor can submit this form.',
-                true
-            );
-            return;
-        }
-
-        const instance = this.sessions.get(userId);
-
+        const instance = await this.getSession(interaction);
         if (!instance) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Session expired. Please run /economy again to refresh your controls.',
-                true
-            );
             return;
         }
 
@@ -210,30 +179,8 @@ export class EconomyCommand {
 
     @SelectMenuComponent({ id: /^economy_shop_action_select_.*/ })
     async onShopActionSelect(interaction: StringSelectMenuInteraction): Promise<void> {
-        clearEconomyViewTimer(interaction.message.id);
-
-        const customIdParts = interaction.customId.split('_');
-        const userId = customIdParts.at(-1);
-
-        if (userId !== interaction.user.id) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Only the command executor can select an option.',
-                true
-            );
-            return;
-        }
-
-        const instance = this.sessions.get(userId);
-
+        const instance = await this.getSession(interaction);
         if (!instance) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Session expired. Please run /economy again to refresh your controls.',
-                true
-            );
             return;
         }
 
@@ -247,30 +194,8 @@ export class EconomyCommand {
 
     @SelectMenuComponent({ id: /^economy_shop_qty_select_.*/ })
     async onShopQuantitySelect(interaction: StringSelectMenuInteraction): Promise<void> {
-        clearEconomyViewTimer(interaction.message.id);
-
-        const customIdParts = interaction.customId.split('_');
-        const userId = customIdParts.at(-1);
-
-        if (userId !== interaction.user.id) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Only the command executor can select an option.',
-                true
-            );
-            return;
-        }
-
-        const instance = this.sessions.get(userId);
-
+        const instance = await this.getSession(interaction);
         if (!instance) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Session expired. Please run /economy again to refresh your controls.',
-                true
-            );
             return;
         }
 
@@ -284,30 +209,8 @@ export class EconomyCommand {
 
     @SelectMenuComponent({ id: /^economy_plant_crop_select_.*/ })
     async onPlantCropSelect(interaction: StringSelectMenuInteraction): Promise<void> {
-        clearEconomyViewTimer(interaction.message.id);
-
-        const customIdParts = interaction.customId.split('_');
-        const userId = customIdParts.at(-1);
-
-        if (userId !== interaction.user.id) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Only the command executor can select an option.',
-                true
-            );
-            return;
-        }
-
-        const instance = this.sessions.get(userId);
-
+        const instance = await this.getSession(interaction);
         if (!instance) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Session expired. Please run /economy again to refresh your controls.',
-                true
-            );
             return;
         }
 
@@ -324,30 +227,8 @@ export class EconomyCommand {
 
     @SelectMenuComponent({ id: /^economy_plant_amount_select_.*/ })
     async onPlantAmountSelect(interaction: StringSelectMenuInteraction): Promise<void> {
-        clearEconomyViewTimer(interaction.message.id);
-
-        const customIdParts = interaction.customId.split('_');
-        const userId = customIdParts.at(-1);
-
-        if (userId !== interaction.user.id) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Only the command executor can select an option.',
-                true
-            );
-            return;
-        }
-
-        const instance = this.sessions.get(userId);
-
+        const instance = await this.getSession(interaction);
         if (!instance) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Session expired. Please run /economy again to refresh your controls.',
-                true
-            );
             return;
         }
 
@@ -366,30 +247,8 @@ export class EconomyCommand {
      */
     @SelectMenuComponent({ id: /^heist_target_select_.*/ })
     async heistTargetSelect(interaction: UserSelectMenuInteraction): Promise<void> {
-        clearEconomyViewTimer(interaction.message.id);
-
-        const customIdParts = interaction.customId.split('_');
-        const userId = customIdParts.at(-1);
-
-        if (userId !== interaction.user.id) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Only the command executor can select a target.',
-                true
-            );
-            return;
-        }
-
-        const instance = this.sessions.get(userId);
-
+        const instance = await this.getSession(interaction);
         if (!instance) {
-            await RagnarokComponent(
-                interaction,
-                'Error',
-                'Session expired. Please run /economy again to refresh your controls.',
-                true
-            );
             return;
         }
 

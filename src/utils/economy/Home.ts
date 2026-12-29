@@ -1,6 +1,6 @@
 import {
     ButtonBuilder,
-    ButtonInteraction,
+    type ButtonInteraction,
     ButtonStyle,
     type CommandInteraction,
     ContainerBuilder,
@@ -394,33 +394,21 @@ export async function handleHome(
         withdrawButton: ButtonBuilder;
     }
 ) {
-    // Clear any existing timers to prevent unwanted view changes
-    clearEconomyViewTimer(
-        interaction instanceof ButtonInteraction ? interaction.message?.id : undefined
-    );
-    // Update the home embed based on the interaction
-    const homeContainer = await updateHomeContainer(interaction, buttons);
+    if (interaction.isButton()) {
+        clearEconomyViewTimer(interaction.message.id);
+        await interaction.deferUpdate();
+    } else {
+        await interaction.deferReply();
+    }
 
+    const homeContainer = await updateHomeContainer(interaction, buttons);
     if (!homeContainer) {
         return;
     }
 
-    // If the interaction is a ButtonInteraction, update the original message
-    if (interaction instanceof ButtonInteraction) {
-        await interaction.deferReply(); // Defer the original reply to prevent timeout
-        await interaction.deleteReply();
-
-        // Edit the original message with the updated embed and components
-        await interaction.message.edit({
-            components: [homeContainer],
-            files: [],
-            flags: MessageFlags.IsComponentsV2,
-        });
-    } else {
-        // If the interaction is a CommandInteraction, reply with the updated embed and components
-        await interaction.reply({
-            components: [homeContainer],
-            flags: MessageFlags.IsComponentsV2,
-        });
-    }
+    return await interaction.editReply({
+        attachments: [],
+        components: [homeContainer],
+        flags: MessageFlags.IsComponentsV2,
+    });
 }

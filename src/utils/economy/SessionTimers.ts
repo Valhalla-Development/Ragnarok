@@ -1,3 +1,5 @@
+import { log } from '../Console.js';
+
 const economyViewTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export function clearEconomyViewTimer(messageId?: string | null): void {
@@ -26,6 +28,11 @@ export function scheduleEconomyViewTimer(
     const timer = setTimeout(async () => {
         try {
             await onElapsed();
+        } catch (error) {
+            // A panel may have been removed before its temporary message expires.
+            if (!(error instanceof Error && 'code' in error && error.code === 10_008)) {
+                log.error('Failed to refresh economy panel', error);
+            }
         } finally {
             if (economyViewTimers.get(messageId) === timer) {
                 economyViewTimers.delete(messageId);
