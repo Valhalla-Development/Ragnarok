@@ -1,5 +1,5 @@
 import { dirname, importx } from '@discordx/importer';
-import { IntentsBitField, Partials } from 'discord.js';
+import { Events, IntentsBitField, Partials } from 'discord.js';
 import { ClusterClient, getInfo } from 'discord-hybrid-sharding';
 import { Client } from 'discordx';
 import { config } from './config/Config.js';
@@ -105,6 +105,8 @@ async function run() {
         await importx(`${dirname(import.meta.url)}/{events,commands,context}/**/*.{ts,js}`);
         if (clusterInfo) {
             client.cluster = new ClusterClient(client);
+            // The manager waits for this signal before spawning the next worker.
+            client.once(Events.ClientReady, () => client.cluster?.triggerReady());
         }
         await client.login(config.BOT_TOKEN);
     } catch (error) {

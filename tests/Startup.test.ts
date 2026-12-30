@@ -108,3 +108,21 @@ test('only the first shard syncs global commands and diagnostics failures do not
         expect.objectContaining({ runOnInit: true, start: true, waitForCompletion: true })
     );
 });
+
+test('a real worker acknowledges its assigned shards through the manager', async () => {
+    const result = await start(`
+        import { ClusterManager } from 'discord-hybrid-sharding';
+        const manager = new ClusterManager('./tests/ClusterWorker.ts', {
+            mode: 'worker', totalClusters: 2, totalShards: 4, respawn: false,
+        });
+        const worker = manager.createCluster(1, [2, 3], 4);
+        try {
+            await worker.spawn(8000);
+            if (worker.ready) console.log('worker-ready');
+        } finally {
+            worker.kill();
+        }
+    `);
+    expect(result.code).toBe(0);
+    expect(result.output).toContain('worker-ready');
+}, 15_000);
