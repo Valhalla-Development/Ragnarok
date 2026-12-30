@@ -28,11 +28,11 @@ Ragnarok is a multi-purpose Discord bot built with [discordx](https://discord-x.
   <tr>
     <td width="50%">
       <h3>🤖 OpenRouter AI Chat</h3>
-      <p>Slash commands and mention/reply with persistent history. Multiple personas; users can set a preferred persona in <code>/queries</code> (otherwise server default).</p>
+      <p>Ask a question with <code>/ask</code>, mention Ragnarok or reply to a chat. Choose a preferred persona and check your quota in <code>/queries</code>.</p>
     </td>
     <td width="50%">
       <h3>⚙️ AI Control Panel</h3>
-      <p>In <code>/config</code> (AI): enable/disable, channel allow-list, default persona, and delete all users' history for the server.</p>
+      <p>Use the AI section of <code>/config</code> to control channel access, choose the server persona or clear server history.</p>
     </td>
   </tr>
   <tr>
@@ -57,10 +57,24 @@ Ragnarok is a multi-purpose Discord bot built with [discordx](https://discord-x.
   </tr>
 </table>
 
+## Using Ragnarok
+
+- **Discover commands.** Open `/help` or type `/help search:purge` to see required and optional arguments. The private guide filters commands by your permissions.
+- **Ask privately.** Use `/ask query:How do tides work? private:true` for a reply only you can see. Ragnarok skips reading and saving conversation history for that request. OpenRouter still processes it and normal quota rules apply. Changing your persona or resetting history in `/queries` clears your saved conversations across servers.
+- **Find your rank.** Use `/leader mine:true` for server XP. For wealth, open `/economy`, choose **Leaderboard**, then **Find Me**. **Refresh** updates rewards and crop timers. Open a new panel after 15 minutes of inactivity.
+- **Manage your birthday.** Use `/birthday-set date:12/31` with just the month and day. Servers with birthdays enabled can display and announce it. Older entries still work and keep their original date until you replace or delete it. Use `/birthday-delete` to remove it everywhere. When `/birthdays` shows a partial list, use `/birthday` to check a specific member.
+
+### For moderators
+
+- `/purge amount:50 user:@member` scans the latest 50 messages and deletes eligible matches. Omit the user to include everyone. Pinned messages and messages at least 14 days old are skipped.
+- `/nuke` asks for confirmation before replacing a channel. In `/ban`, choose **Keep Messages** to retain the user's history. The default removes the previous hour.
+- Use a dedicated channel for the honeypot in `/config`. Arming requires **Manage Server** and **Ban Members**. If the warning is removed or no longer matches the action, enforcement pauses. Select the channel again and confirm to restore the warning.
+
 ## 🚀 Requirements
 
 - [Bun v1.4.0](https://bun.sh/) - Tested runtime, also pinned in CI
 - [Discord Bot Application](https://discord.com/developers/applications) with bot token
+- MongoDB for profiles, server settings and history
 - Optional external service keys (OpenRouter, Valhalla)
 
 ## 🛠️ Setup Guide
@@ -90,13 +104,13 @@ Ragnarok is a multi-purpose Discord bot built with [discordx](https://discord-x.
 
 5. Copy `.env_example` to `.env` and configure your settings:
    - **Required:** `BOT_TOKEN` and `MONGO_URI` (a `mongodb://` or `mongodb+srv://` URI)
-   - Bank transfers require a MongoDB replica set or sharded cluster for transactions. A single-node replica set is sufficient for local development.
+   - Bank transfers (`/give`) and heists (`/rob` and the economy panel) use transactions and require a MongoDB replica set or sharded cluster. A single-node replica set is sufficient for local development.
    - [Bot Token Guide](https://github.com/reactiflux/discord-irc/wiki/Creating-a-discord-bot-&-getting-a-token)
    - [Channel ID Guide](https://support.discordapp.com/hc/en-us/articles/206346498-Where-can-I-find-my-User-Server-Message-ID-)
 
 6. Install dependencies:
     ```bash
-    bun install
+    bun install --frozen-lockfile
     ```
 
 7. Start the bot:
@@ -117,7 +131,7 @@ We welcome contributions to improve Ragnarok! If you'd like to contribute:
    ```
 3. Make your changes and commit them with a clear, descriptive message:
    ```bash
-   git commit -m 'Add feature: brief description of your changes'
+   git commit -m '✨ (economy): add a personal rank shortcut'
    ```
 4. Push your changes to your fork:
    ```bash
