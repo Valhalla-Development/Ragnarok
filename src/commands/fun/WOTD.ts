@@ -11,8 +11,11 @@ import {
     TextDisplayBuilder,
 } from 'discord.js';
 import { Discord, Slash } from 'discordx';
+import { isValhallaEnabled } from '../../config/Config.js';
 import WOTDModel from '../../mongo/WOTD.js';
 import { log } from '../../utils/Console.js';
+import { dailyWord, definitionDisplay } from '../../utils/games/Dictionary.js';
+import { gameError, ValhallaError } from '../../utils/games/Valhalla.js';
 import { capitalise, RagnarokComponent } from '../../utils/Util.js';
 
 @Discord()
@@ -21,13 +24,43 @@ export class WOTD {
     /**
      * Display the Word of the Day
      * @param interaction - The command interaction.
-     * @param client - The Discord client.
      */
-    @Slash({ description: 'Display the Word of the Day' })
+    @Slash({ description: 'See today’s word and definition privately.' })
     async wotd(interaction: CommandInteraction): Promise<void> {
-        await interaction.deferReply();
+        // Valhalla's general dictionary includes mature topics.
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const dateKey = new Date().toISOString().slice(0, 10);
+        if (isValhallaEnabled()) {
+            let daily: Awaited<ReturnType<typeof dailyWord>> | undefined;
+            try {
+                daily = await dailyWord(dateKey);
+            } catch (error) {
+                if (error instanceof ValhallaError && [401, 403, 429].includes(error.status)) {
+                    await interaction.editReply({ content: gameError(error) });
+                    return;
+                }
+                log.warn('[WOTD] Valhalla daily word unavailable. Trying Merriam-Webster.');
+            }
+            if (daily) {
+                const reset = Math.floor(Date.parse(daily.resetAt) / 1000);
+                const container = new ContainerBuilder().addTextDisplayComponents(
+                    new TextDisplayBuilder().setContent(
+                        `# ✨ Word of the Day\nValhalla · ${daily.date} UTC`
+                    ),
+                    definitionDisplay(daily.entry),
+                    new TextDisplayBuilder().setContent(`Next word <t:${reset}:R> at midnight UTC.`)
+                );
+                await interaction.editReply({
+                    allowedMentions: { parse: [] },
+                    components: [container],
+                    flags: MessageFlags.IsComponentsV2,
+                });
+                return;
+            }
+        }
+
+        // Keep the legacy source available without a key and on older API versions.
         try {
-            const dateKey = new Date().toISOString().slice(0, 10);
             let cached = await WOTDModel.findOne({ Date: dateKey });
             log.info(`[WOTD] Cache ${cached ? 'hit' : 'miss'} for ${dateKey}`);
             if (!(cached?.Word && cached.Definition)) {
@@ -74,6 +107,7 @@ export class WOTD {
             const headerText = new TextDisplayBuilder().setContent(
                 [
                     '# ✨ Word of the Day',
+                    'Merriam-Webster',
                     `> **${capitalise(cached.Word)}**`,
                     cached.Syllables ? `> *[ ${cached.Syllables} ]*` : '',
                     cached.Type ? `> *${cached.Type}*` : '',
@@ -119,8 +153,8 @@ export class WOTD {
                 components: [container],
                 flags: MessageFlags.IsComponentsV2,
             });
-        } catch (error) {
-            log.warn('[WOTD] Could not load the daily word', error);
+        } catch {
+            log.warn('[WOTD] Could not load the daily word');
             await RagnarokComponent(
                 interaction,
                 'Word of the Day',
