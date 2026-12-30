@@ -20,12 +20,15 @@ async function start(source: string, settings: Record<string, string> = {}) {
         },
         stdout: 'pipe',
         stderr: 'pipe',
+        timeout: 12_000,
     });
-    return {
-        code: await child.exited,
-        output: await new Response(child.stdout).text(),
-        error: await new Response(child.stderr).text(),
-    };
+    // Drain both streams during cold imports so the child never waits on a full pipe.
+    const [code, output, error] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+    ]);
+    return { code, output, error };
 }
 
 test('Main loads commands and events before the Discord login boundary', async () => {
@@ -45,7 +48,7 @@ test('Main loads commands and events before the Discord login boundary', async (
     `);
     expect(result.code).toBe(0);
     expect(result.output).toMatch(/database-ready[\s\S]+discord-ready/);
-});
+}, 15_000);
 
 test('database startup failure prevents Discord login', async () => {
     const result = await start(`
@@ -58,7 +61,7 @@ test('database startup failure prevents Discord login', async () => {
     expect(result.code).toBe(1);
     expect(result.output).not.toContain('unexpected-login');
     expect(result.error).toContain('Failed to start the bot');
-});
+}, 15_000);
 
 test('Cluster starts the worker manager with Main as its entry point', async () => {
     const result = await start(
@@ -76,7 +79,7 @@ test('Cluster starts the worker manager with Main as its entry point', async () 
     );
     expect(result.code).toBe(0);
     expect(result.output).toContain('manager-ready');
-});
+}, 15_000);
 
 test('only the first shard syncs global commands and diagnostics failures do not stop jobs', async () => {
     const cron = spyOn(CronJob, 'from').mockImplementation(() => undefined);
