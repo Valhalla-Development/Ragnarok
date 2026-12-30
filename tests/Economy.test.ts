@@ -284,3 +284,54 @@ test('Find Me loads only the matching ten-player page in deterministic rank orde
     expect(page).toContain('Page 2 of 3');
     expect(page).toContain('**#12** <@123> **(you)**');
 });
+
+test('activity results return to a usable inventory without overwriting later navigation', async () => {
+    const command = new EconomyCommand();
+    await openPanel(command, 'activity');
+    const original = globalThis.setTimeout;
+    let expire: () => Promise<void>;
+    spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) => {
+        if (delay === 10_000) {
+            expire = callback;
+            return original(() => undefined, delay).unref();
+        }
+        return original(callback, delay, ...args);
+    });
+    const profile = new Balance({
+        IdJoined: '123-456',
+        UserId: user.id,
+        GuildId: guild.id,
+        Bank: 500,
+        Total: 500,
+        Items: { FishingRod: true },
+        Boosts: { FishBag: 20 },
+    });
+    spyOn(profile, 'save').mockResolvedValue(profile);
+    const read = spyOn(Balance, 'findOneAndUpdate').mockClear().mockResolvedValue(profile);
+    spyOn(Math, 'random').mockReturnValue(0.5);
+    const fish = interaction('activity', 'economy_fish_123');
+    await command.buttonInteraction(fish);
+    expect(fish.deferUpdate).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(fish.editReply.mock.calls[0][0].files[0].name).toBe('Trout.png');
+    await expire();
+    expect(fish.editReply.mock.calls[1][0].attachments).toEqual([]);
+    const inventory = interaction('activity', 'economy_items_123');
+    await command.buttonInteraction(inventory);
+    const back = inventory.editReply.mock.calls[0][0].components[0].toJSON().components.at(-1)
+        .components[0];
+    expect(back.custom_id).toBe('economy_home_123');
+    expect(back.disabled).not.toBe(true);
+
+    const farm = interaction('activity', 'economy_farm_123');
+    await command.buttonInteraction(farm);
+    expect(farm.editReply.mock.calls[0][0].files[0].name).toBe('Lettuce.png');
+    // Leave the result while its automatic refresh is waiting on the database.
+    const pending = Promise.withResolvers();
+    read.mockReturnValueOnce(pending.promise);
+    const refresh = expire();
+    await command.buttonInteraction(interaction('activity', 'economy_home_123'));
+    pending.resolve(profile);
+    await refresh;
+    expect(farm.editReply).toHaveBeenCalledTimes(1);
+});

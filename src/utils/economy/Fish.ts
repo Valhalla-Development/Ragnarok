@@ -13,35 +13,9 @@ import {
 import type { Client } from 'discordx';
 import { RagnarokComponent } from '../Util.js';
 import { ecoPrices } from './Config.js';
-import { updateHomeContainer } from './Home.js';
+import { type HomeButtons, scheduleHome } from './Home.js';
 import { getOrCreateBalance } from './Profile.js';
-import { scheduleEconomyViewTimer } from './SessionTimers.js';
-import type { ButtonRows, Items } from './Types.js';
-
-// Add timeout duration property (in milliseconds)
-const commandTimeout = 10_000; // 10 seconds
-
-/**
- * This method sets the state of a button.
- * @param button - The button to set the state for.
- * @param rows - All button rows to iterate through
- */
-function setButtonState(button: ButtonBuilder, rows: ButtonRows) {
-    // Loop through all buttons in the rows
-    for (const row of rows) {
-        for (const otherButton of row.components) {
-            // If the button is not the provided 'button', set its style to primary and enable it
-            if (otherButton !== button) {
-                otherButton.setStyle(ButtonStyle.Primary);
-                otherButton.setDisabled(false);
-            }
-        }
-    }
-
-    // Disable the provided 'button' and set its style to success.
-    button.setDisabled(true);
-    button.setStyle(ButtonStyle.Success);
-}
+import type { Items } from './Types.js';
 
 // Function to generate fish result
 export function generateFishResult() {
@@ -127,24 +101,9 @@ export function buildFishContainer(
 export async function handleFish(
     interaction: ButtonInteraction,
     client: Client,
-    fishButton: ButtonBuilder,
     homeButton: ButtonBuilder,
-    rows: ButtonRows,
-    buttons: {
-        baltopButton: ButtonBuilder;
-        gambleButton?: ButtonBuilder;
-        depositButton: ButtonBuilder;
-        heistButton: ButtonBuilder;
-        fishButton: ButtonBuilder;
-        farmButton: ButtonBuilder;
-        itemsButton: ButtonBuilder;
-        claimButton: ButtonBuilder;
-        withdrawButton: ButtonBuilder;
-    }
+    buttons: HomeButtons
 ) {
-    // Set the state of the fish button first
-    setButtonState(fishButton, rows);
-
     // Retrieve user's balance
     const balance = await getOrCreateBalance(interaction);
 
@@ -204,6 +163,8 @@ export async function handleFish(
         return;
     }
 
+    await interaction.deferUpdate();
+
     // Generate fish result
     const fishResult = generateFishResult();
 
@@ -255,36 +216,12 @@ export async function handleFish(
                 )
             );
 
-        await interaction.deferReply();
-        await interaction.deleteReply();
-        await interaction.message.edit({
+        await interaction.editReply({
             components: [failContainer],
-            files: [],
+            attachments: [],
             flags: MessageFlags.IsComponentsV2,
         });
-
-        // Reset back to home after a delay (same behavior as win flow)
-        const homeContainer = await updateHomeContainer(interaction, buttons);
-        if (homeContainer) {
-            scheduleEconomyViewTimer(interaction.message.id, commandTimeout, async () => {
-                for (const row of rows) {
-                    for (const button of row.components) {
-                        button.setStyle(ButtonStyle.Primary);
-                        button.setDisabled(false);
-                    }
-                }
-
-                homeButton.setStyle(ButtonStyle.Success);
-                homeButton.setDisabled(true);
-
-                await interaction.message.edit({
-                    components: [homeContainer],
-                    files: [],
-                    flags: MessageFlags.IsComponentsV2,
-                });
-            });
-        }
-
+        scheduleHome(interaction, buttons);
         return;
     }
 
@@ -318,37 +255,11 @@ export async function handleFish(
     balance.FishCool = Math.round(endTime);
     await balance.save();
 
-    // Defer reply, delete original interaction, update message with embed and attachment
-    await interaction.deferReply();
-    await interaction.deleteReply();
-    await interaction.message.edit({
+    await interaction.editReply({
+        attachments: [],
         components: [container],
         files: [attachment],
         flags: MessageFlags.IsComponentsV2,
     });
-
-    // Update home container
-    const homeContainer = await updateHomeContainer(interaction, buttons);
-
-    // Reset after timeout
-    if (homeContainer) {
-        scheduleEconomyViewTimer(interaction.message.id, commandTimeout, async () => {
-            // Reset all buttons to primary style and enabled
-            for (const row of rows) {
-                for (const button of row.components) {
-                    button.setStyle(ButtonStyle.Primary);
-                    button.setDisabled(false);
-                }
-            }
-            // Set home button to success style and disabled
-            homeButton.setStyle(ButtonStyle.Success);
-            homeButton.setDisabled(true);
-
-            await interaction.message.edit({
-                components: [homeContainer],
-                files: [],
-                flags: MessageFlags.IsComponentsV2,
-            });
-        });
-    }
+    scheduleHome(interaction, buttons);
 }

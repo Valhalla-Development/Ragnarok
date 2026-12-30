@@ -48,8 +48,6 @@ export class Economy {
     itemsButton: ButtonBuilder;
     shopButton: ButtonBuilder;
     plantButton: ButtonBuilder;
-    rows: ActionRowBuilder<ButtonBuilder>[] = [];
-    homeContainer: ContainerBuilder | null = null;
     private confirmationId?: string;
     private shopQuantity = 1;
     private shopMode: ShopMode = 'buy';
@@ -133,24 +131,6 @@ export class Economy {
             .setLabel('Plant')
             .setStyle(ButtonStyle.Primary)
             .setCustomId(`economy_plant_${userId}`);
-
-        const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
-            this.homeButton,
-            this.baltopButton,
-            this.claimButton,
-            this.depositButton,
-            this.withdrawButton
-        );
-
-        const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
-            this.gambleButton,
-            this.farmButton,
-            this.fishButton,
-            this.harvestButton,
-            this.shopButton
-        );
-
-        this.rows.push(row1, row2);
 
         // Bind methods to class instance
         this.home = this.home.bind(this);
@@ -273,28 +253,14 @@ export class Economy {
      * Asynchronously handles the farm interaction.
      */
     async farm(interaction: ButtonInteraction, client: Client) {
-        await handleFarm(
-            interaction,
-            client,
-            this.farmButton,
-            this.homeButton,
-            this.rows,
-            this.getButtons()
-        );
+        await handleFarm(interaction, client, this.homeButton, this.getButtons());
     }
 
     /**
      * Asynchronously handles the fish interaction.
      */
     async fish(interaction: ButtonInteraction, client: Client) {
-        await handleFish(
-            interaction,
-            client,
-            this.fishButton,
-            this.homeButton,
-            this.rows,
-            this.getButtons()
-        );
+        await handleFish(interaction, client, this.homeButton, this.getButtons());
     }
 
     /**
@@ -315,7 +281,7 @@ export class Economy {
      * Asynchronously handles the harvest interaction.
      */
     async harvest(interaction: ButtonInteraction, client: Client) {
-        await handleHarvest(interaction, client, this.harvestButton, this.homeButton, this.rows);
+        await handleHarvest(interaction, client, this.homeButton);
     }
 
     async shop(

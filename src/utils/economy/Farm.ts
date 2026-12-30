@@ -13,35 +13,9 @@ import {
 import type { Client } from 'discordx';
 import { RagnarokComponent } from '../Util.js';
 import { ecoPrices } from './Config.js';
-import { updateHomeContainer } from './Home.js';
+import { type HomeButtons, scheduleHome } from './Home.js';
 import { getOrCreateBalance } from './Profile.js';
-import { scheduleEconomyViewTimer } from './SessionTimers.js';
-import type { ButtonRows, Items } from './Types.js';
-
-// Add timeout duration property (in milliseconds)
-const commandTimeout = 10_000; // 10 seconds
-
-/**
- * This method sets the state of a button.
- * @param button - The button to set the state for.
- * @param rows - All button rows to iterate through
- */
-function setButtonState(button: ButtonBuilder, rows: ButtonRows) {
-    // Loop through all buttons in the rows
-    for (const row of rows) {
-        for (const otherButton of row.components) {
-            // If the button is not the provided 'button', set its style to primary and enable it
-            if (otherButton !== button) {
-                otherButton.setStyle(ButtonStyle.Primary);
-                otherButton.setDisabled(false);
-            }
-        }
-    }
-
-    // Disable the provided 'button' and set its style to success.
-    button.setDisabled(true);
-    button.setStyle(ButtonStyle.Success);
-}
+import type { Items } from './Types.js';
 
 // Function to generate farm result
 export function generateFarmResult() {
@@ -119,24 +93,9 @@ export function buildFarmContainer(
 export async function handleFarm(
     interaction: ButtonInteraction,
     client: Client,
-    farmButton: ButtonBuilder,
     homeButton: ButtonBuilder,
-    rows: ButtonRows,
-    buttons: {
-        baltopButton: ButtonBuilder;
-        gambleButton?: ButtonBuilder;
-        depositButton: ButtonBuilder;
-        heistButton: ButtonBuilder;
-        fishButton: ButtonBuilder;
-        farmButton: ButtonBuilder;
-        itemsButton: ButtonBuilder;
-        claimButton: ButtonBuilder;
-        withdrawButton: ButtonBuilder;
-    }
+    buttons: HomeButtons
 ) {
-    // Set the state of the farm button first
-    setButtonState(farmButton, rows);
-
     // Retrieve user's balance
     const balance = await getOrCreateBalance(interaction);
 
@@ -186,6 +145,8 @@ export async function handleFarm(
         return;
     }
 
+    await interaction.deferUpdate();
+
     // Generate farm result
     const farmResult = generateFarmResult();
 
@@ -218,37 +179,11 @@ export async function handleFarm(
     balance.FarmCool = Math.round(endTime);
     await balance.save();
 
-    // Defer reply, delete original interaction, update message with embed and attachment
-    await interaction.deferReply();
-    await interaction.deleteReply();
-    await interaction.message.edit({
+    await interaction.editReply({
+        attachments: [],
         components: [container],
         files: [attachment],
         flags: MessageFlags.IsComponentsV2,
     });
-
-    // Update home container
-    const homeContainer = await updateHomeContainer(interaction, buttons);
-
-    // Reset after timeout
-    if (homeContainer) {
-        scheduleEconomyViewTimer(interaction.message.id, commandTimeout, async () => {
-            // Reset all buttons to primary style and enabled
-            for (const row of rows) {
-                for (const button of row.components) {
-                    button.setStyle(ButtonStyle.Primary);
-                    button.setDisabled(false);
-                }
-            }
-            // Set home button to success style and disabled
-            homeButton.setStyle(ButtonStyle.Success);
-            homeButton.setDisabled(true);
-
-            await interaction.message.edit({
-                components: [homeContainer],
-                files: [],
-                flags: MessageFlags.IsComponentsV2,
-            });
-        });
-    }
+    scheduleHome(interaction, buttons);
 }

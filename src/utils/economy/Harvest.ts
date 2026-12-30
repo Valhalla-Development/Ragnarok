@@ -13,29 +13,7 @@ import { capitalise, paginationComponentsV2, RagnarokComponent } from '../Util.j
 import { ecoPrices } from './Config.js';
 import { getOrCreateBalance } from './Profile.js';
 import { clearEconomyViewTimer } from './SessionTimers.js';
-import type { ButtonRows, CropData, HarvestResult } from './Types.js';
-
-/**
- * This method sets the state of a button.
- * @param button - The button to set the state for.
- * @param rows - All button rows to iterate through
- */
-function setButtonState(button: ButtonBuilder, rows: ButtonRows) {
-    // Loop through all buttons in the rows
-    for (const row of rows) {
-        for (const otherButton of row.components) {
-            // If the button is not the provided 'button', set its style to primary and enable it
-            if (otherButton !== button) {
-                otherButton.setStyle(ButtonStyle.Primary);
-                otherButton.setDisabled(false);
-            }
-        }
-    }
-
-    // Disable the provided 'button' and set its style to success.
-    button.setDisabled(true);
-    button.setStyle(ButtonStyle.Success);
-}
+import type { CropData, HarvestResult } from './Types.js';
 
 // Helper method to calculate decay based on time elapsed.
 // `multiplier` lets harvested inventory decay faster than in-ground crops.
@@ -292,13 +270,8 @@ async function displayHarvestResults(
 export async function handleHarvest(
     interaction: ButtonInteraction,
     client: Client,
-    harvestButton: ButtonBuilder,
-    homeButton: ButtonBuilder,
-    rows: ButtonRows
+    homeButton: ButtonBuilder
 ) {
-    // Set the state of the harvest button
-    setButtonState(harvestButton, rows);
-
     // Retrieve user's balance
     const balance = await getOrCreateBalance(interaction);
 

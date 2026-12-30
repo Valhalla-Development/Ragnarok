@@ -26,12 +26,8 @@ export interface CropData {
     LastUpdateTime?: number;
 }
 
-import type { ActionRowBuilder, ButtonBuilder } from 'discord.js';
-
 export interface HarvestResult {
     crops: CropData[];
     displayEntries: string[];
     totalValue: number;
 }
-
-export type ButtonRows = ActionRowBuilder<ButtonBuilder>[];

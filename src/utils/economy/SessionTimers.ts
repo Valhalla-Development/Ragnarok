@@ -17,7 +17,7 @@ export function clearEconomyViewTimer(messageId?: string | null): void {
 export function scheduleEconomyViewTimer(
     messageId: string | null | undefined,
     delayMs: number,
-    onElapsed: () => Promise<void> | void
+    onElapsed: (isCurrent: () => boolean) => Promise<void> | void
 ): void {
     if (!messageId) {
         return;
@@ -27,7 +27,7 @@ export function scheduleEconomyViewTimer(
 
     const timer = setTimeout(async () => {
         try {
-            await onElapsed();
+            await onElapsed(() => economyViewTimers.get(messageId) === timer);
         } catch (error) {
             // A panel may have been removed before its temporary message expires.
             if (!(error instanceof Error && 'code' in error && error.code === 10_008)) {

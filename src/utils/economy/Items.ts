@@ -272,9 +272,7 @@ function buildInventoryContainer(
  * Handle the "View Inventory" button interaction.
  */
 export async function handleItems(interaction: ButtonInteraction, homeButton: ButtonBuilder) {
-    // Defer to avoid timeout and remove the ephemeral placeholder
-    await interaction.deferReply();
-    await interaction.deleteReply();
+    await interaction.deferUpdate();
 
     const balance = await getOrCreateBalance(interaction);
 
@@ -294,9 +292,9 @@ export async function handleItems(interaction: ButtonInteraction, homeButton: Bu
         homeButton
     );
 
-    await interaction.message.edit({
+    await interaction.editReply({
         components: [inventoryContainer],
-        files: [],
+        attachments: [],
         flags: MessageFlags.IsComponentsV2,
     });
 }

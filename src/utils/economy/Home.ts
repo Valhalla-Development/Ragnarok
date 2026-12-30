@@ -15,7 +15,7 @@ import type { BalanceInterface } from '../../mongo/Balance.js';
 import { RagnarokComponent } from '../Util.js';
 import { playerRank } from './Leaderboard.js';
 import { getOrCreateBalance } from './Profile.js';
-import { clearEconomyViewTimer } from './SessionTimers.js';
+import { clearEconomyViewTimer, scheduleEconomyViewTimer } from './SessionTimers.js';
 
 export interface HomeButtons {
     baltopButton: ButtonBuilder;
@@ -174,7 +174,7 @@ export function buildHomeContainer(
         ].join('\n')
     );
 
-    // Other views can disable shared controls. Recompute each state from the current profile.
+    // Compute availability from this profile without changing the session's buttons.
     const control = (button: ButtonBuilder, enabled: boolean) =>
         ButtonBuilder.from(button.toJSON())
             .setStyle(enabled ? ButtonStyle.Primary : ButtonStyle.Secondary)
@@ -333,5 +333,20 @@ export async function renderHome(
         attachments: [],
         components: [homeContainer],
         flags: MessageFlags.IsComponentsV2,
+    });
+}
+
+/** Only reload the profile if the player is still viewing the activity result. */
+export function scheduleHome(interaction: ButtonInteraction, buttons: HomeButtons) {
+    scheduleEconomyViewTimer(interaction.message.id, 10_000, async (isCurrent) => {
+        const home = await updateHomeContainer(interaction, buttons);
+        // Navigation can arrive while the profile and rank queries are running.
+        if (home && isCurrent()) {
+            await interaction.editReply({
+                attachments: [],
+                components: [home],
+                flags: MessageFlags.IsComponentsV2,
+            });
+        }
     });
 }
