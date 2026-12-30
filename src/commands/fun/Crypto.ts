@@ -104,6 +104,7 @@ export class Crypto {
         // Fetch cryptocurrency data from the API
         try {
             const rawResponse = await axios.get('https://api.coingecko.com/api/v3/coins/markets', {
+                timeout: 8000,
                 params: {
                     ids: cryptoType.toLowerCase(),
                     vs_currency: currencyUpperCase.toLowerCase(),
@@ -134,14 +135,17 @@ export class Crypto {
                 symbol,
             } = content[0];
 
-            const parseCurrency = symbolDict[currencyUpperCase];
+            const format = (value: unknown, unit = symbolDict[currencyUpperCase] ?? '') =>
+                typeof value === 'number' && Number.isFinite(value)
+                    ? `${unit}${value.toLocaleString('en', { maximumSignificantDigits: 8 })}`
+                    : 'N/A';
 
             const header = new TextDisplayBuilder().setContent(
                 [
                     '# 💹 Crypto Snapshot',
                     `> **${capitalise(id)} (${symbol.toUpperCase()})**`,
-                    `> 💰 Price: ${parseCurrency}${currentPrice.toLocaleString('en')}`,
-                    `> 📊 Change 24h: ${parseCurrency}${pricech24.toLocaleString('en')} (${priceper24.toLocaleString('en')}%)`,
+                    `> 💰 Price: ${format(currentPrice)}`,
+                    `> 📊 Change 24h: ${format(pricech24)} (${format(priceper24, '')}${typeof priceper24 === 'number' ? '%' : ''})`,
                 ].join('\n')
             );
 
@@ -149,9 +153,9 @@ export class Crypto {
                 [
                     '## 🧾 Market History',
                     '',
-                    `> 💸 Market Cap: ${parseCurrency}${marketCap.toLocaleString('en')}`,
-                    `> 🔼 High (24h): ${parseCurrency}${high24.toLocaleString('en')}`,
-                    `> 🔽 Low (24h): ${parseCurrency}${low24.toLocaleString('en')}`,
+                    `> 💸 Market Cap: ${format(marketCap)}`,
+                    `> 🔼 High (24h): ${format(high24)}`,
+                    `> 🔽 Low (24h): ${format(low24)}`,
                     `> 🔃 Updated: <t:${Math.round(Date.now() / 1000)}:R>`,
                 ].join('\n')
             );

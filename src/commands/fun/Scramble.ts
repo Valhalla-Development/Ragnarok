@@ -96,8 +96,8 @@ export class Scramble {
             [
                 '## 📖 Word Details',
                 `> **${capitalise(opts.word)}**`,
-                `> *[ ${opts.pronunciation} ]*`,
-                `> *${opts.partOfSpeech}*`,
+                opts.pronunciation ? `> *[ ${opts.pronunciation} ]*` : '',
+                opts.partOfSpeech ? `> *${opts.partOfSpeech}*` : '',
             ].join('\n')
         );
 
@@ -108,7 +108,9 @@ export class Scramble {
 
         if (opts.definition?.length) {
             const definitionDisplay = new TextDisplayBuilder().setContent(
-                ['## 📘 Definition', '', `>>> *${opts.definition.join('\n')}*`].join('\n')
+                ['## 📘 Definition', '', `>>> *${opts.definition.join('\n').slice(0, 2500)}*`].join(
+                    '\n'
+                )
             );
             container
                 .addSeparatorComponents((separator) =>
@@ -138,6 +140,12 @@ export class Scramble {
     @Slash({ description: 'Unscramble a jumbled word in this fun and challenging game' })
     async scramble(interaction: CommandInteraction) {
         if (!interaction.channel || interaction.channel.type !== ChannelType.GuildText) {
+            await RagnarokComponent(
+                interaction,
+                'Info',
+                'Start this game in a server text channel.',
+                true
+            );
             return;
         }
         // Ephemeral ack while we fetch a word; the actual game message is posted publicly.
@@ -179,7 +187,7 @@ export class Scramble {
                 components: [container],
                 flags: MessageFlags.IsComponentsV2,
             });
-            await interaction.deleteReply();
+            await interaction.deleteReply().catch(() => null);
 
             setTimeout(
                 async () => {
@@ -195,17 +203,20 @@ export class Scramble {
                             pronunciation: game.pronunciation,
                             topLines: [
                                 `Scrambled: \`${game.scrambledWord.toLowerCase()}\``,
-                                "Time's up — nobody solved it.",
+                                "Time's up. Nobody solved it.",
                                 `Answer: **${capitalise(game.originalWord)}**`,
                             ],
                             topTitle: 'Scramble Ended',
                             word: game.originalWord,
                         });
 
-                        await initial.edit({
-                            components: [ended],
-                            flags: MessageFlags.IsComponentsV2,
-                        });
+                        await initial
+                            .edit({
+                                allowedMentions: { parse: [] },
+                                components: [ended],
+                                flags: MessageFlags.IsComponentsV2,
+                            })
+                            .catch(() => log.warn('Could not close the expired Scramble game.'));
                     }
                 },
                 10 * 60 * 1000
@@ -277,7 +288,7 @@ export class Scramble {
             return;
         }
 
-        const [modalField] = ['modalField'].map((id) => interaction.fields.getTextInputValue(id));
+        const modalField = interaction.fields.getTextInputValue('modalField').trim();
 
         if (!modalField) {
             await interaction.reply({
@@ -317,7 +328,8 @@ export class Scramble {
                     word: game.originalWord,
                 });
 
-                await interaction.message?.edit({
+                await interaction.message.edit({
+                    allowedMentions: { parse: [] },
                     components: [ended],
                     flags: MessageFlags.IsComponentsV2,
                 });

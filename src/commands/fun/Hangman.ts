@@ -14,6 +14,7 @@ import {
 } from 'discord.js';
 import { Discord, Slash } from 'discordx';
 import { config, isValhallaEnabled } from '../../config/Config.js';
+import { log } from '../../utils/Console.js';
 import {
     deletableCheck,
     getRandomWord,
@@ -21,7 +22,6 @@ import {
     RagnarokComponent,
 } from '../../utils/Util.js';
 
-const cooldown = new Map();
 const cooldownSeconds = 1;
 
 @Discord()
@@ -30,18 +30,28 @@ export class Hangman {
     @Slash({ description: 'Test your word-guessing skills in a thrilling game of Hangman' })
     async hangman(interaction: CommandInteraction) {
         if (!interaction.channel || interaction.channel.type !== ChannelType.GuildText) {
+            await RagnarokComponent(
+                interaction,
+                'Info',
+                'Start this game in a server text channel.',
+                true
+            );
             return;
         }
 
         if (
-            !interaction.guild?.members.me?.permissions.has(
-                PermissionsBitField.Flags.CreatePublicThreads
-            )
+            !interaction.guild?.members.me
+                ?.permissionsIn(interaction.channel)
+                .has([
+                    PermissionsBitField.Flags.CreatePublicThreads,
+                    PermissionsBitField.Flags.SendMessagesInThreads,
+                    PermissionsBitField.Flags.AttachFiles,
+                ])
         ) {
             await RagnarokComponent(
                 interaction,
                 'Error',
-                'I need the **Create Public Threads** permission to start a Hangman game.',
+                'I need Create Public Threads, Send Messages in Threads and Attach Files to play Hangman.',
                 true
             );
             return;
@@ -57,6 +67,7 @@ export class Hangman {
             return;
         }
 
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const word = await getRandomWord();
 
         if (!word) {
@@ -68,9 +79,6 @@ export class Hangman {
             );
             return;
         }
-
-        await interaction.deferReply();
-        await interaction.deleteReply();
 
         const gameState = {
             guessed: '',
@@ -91,21 +99,28 @@ export class Hangman {
                 response = await axios.get(`${config.VALHALLA_API_URI}/hangman`, {
                     headers: { Authorization: `Bearer ${config.VALHALLA_API_KEY}` },
                     params: {
-                        api_key: `${config.VALHALLA_API_KEY}`,
                         guessed: gameState.guessed,
                         hangmanState: gameState.hangmanState,
                         showWord: gameState.showWord,
                         word: gameState.word,
                     },
+                    maxContentLength: 8_000_000,
+                    timeout: 8000,
                     responseType: 'arraybuffer',
                 });
 
+                if (
+                    !response.data?.byteLength ||
+                    /text|json/i.test(String(response.headers['content-type'] ?? ''))
+                ) {
+                    throw new Error('Invalid game image');
+                }
                 const attachment = new AttachmentBuilder(response.data, { name: 'Hangman.jpg' });
 
                 if (messageToUpdate) {
-                    return messageToUpdate.edit({ files: [attachment] });
+                    return await messageToUpdate.edit({ attachments: [], files: [attachment] });
                 }
-                return channel.send({ files: [attachment] });
+                return await channel.send({ files: [attachment] });
             } catch {
                 await channel.send({
                     components: [
@@ -126,12 +141,20 @@ export class Hangman {
             reason: `Hangman game started by ${interaction.user.username}`,
         });
 
+        await interaction.editReply({
+            content: `Play Hangman in ${thread}. Guess a letter or the whole word within 30 seconds.`,
+        });
         const gameMessage = await updateGameImage(thread);
+        if (!gameMessage) {
+            await thread.setArchived(true).catch(() => null);
+            return;
+        }
 
+        let nextGuess = 0;
         const letterPattern = /^[a-zA-Z]$/;
         const filter = (m: Message) => !m.author.bot;
         const collector = thread.createMessageCollector({ filter, time: 30_000 });
-        collector.on('collect', async (m) => {
+        async function handleGuess(m: Message) {
             if (m.author.id !== interaction.user.id) {
                 await m
                     .reply({
@@ -148,46 +171,26 @@ export class Hangman {
                 return;
             }
 
-            if (!gameMessage) {
-                // The API call failed; inform the user and stop the game
+            collector.resetTimer();
+
+            const remainingCooldown = nextGuess - Date.now();
+            if (remainingCooldown > 0) {
+                const remainingSeconds = Math.ceil(remainingCooldown / 1000);
                 await m
                     .reply({
                         components: [
-                            buildThreadNotice('Error', [
-                                '❌ The Hangman board could not be generated.',
-                                'Please try again later.',
+                            buildThreadNotice('Slow down', [
+                                `Please wait **${remainingSeconds}s** before guessing again.`,
                             ]),
                         ],
                         flags: MessageFlags.IsComponentsV2,
                     })
                     .then((ms) => deletableCheck(ms, 2500));
-                collector.stop();
-                return;
-            }
-
-            collector.resetTimer();
-
-            const remainingCooldown = cooldown.get(interaction.user.id) - Date.now();
-            if (remainingCooldown > 0) {
-                const remainingSeconds = Math.ceil(remainingCooldown / 1000);
-                m.reply({
-                    components: [
-                        buildThreadNotice('Slow down', [
-                            `Please wait **${remainingSeconds}s** before guessing again.`,
-                        ]),
-                    ],
-                    flags: MessageFlags.IsComponentsV2,
-                }).then((ms) => deletableCheck(ms, 2500));
                 await messageDelete(m, 2500);
                 return;
             }
 
-            cooldown.delete(interaction.user.id);
-
-            if (!cooldown.has(interaction.user.id)) {
-                const cooldownEnd = Date.now() + cooldownSeconds * 1000;
-                cooldown.set(interaction.user.id, cooldownEnd);
-            }
+            nextGuess = Date.now() + cooldownSeconds * 1000;
 
             if (m.content.length > 1) {
                 if (m.content.length === gameState.word.length) {
@@ -196,7 +199,7 @@ export class Hangman {
                         gameState.guessed = gameState.word;
                         gameState.showWord = true;
                         await updateGameImage(thread, gameMessage);
-                        thread.send({
+                        await thread.send({
                             components: [
                                 buildThreadNotice('Winner', [
                                     `✅ ${interaction.member} solved the word!`,
@@ -218,21 +221,21 @@ export class Hangman {
                         })
                         .then((ms) => deletableCheck(ms, 2500));
                     await messageDelete(m, 2500);
-                } else {
-                    await m
-                        .reply({
-                            components: [
-                                buildThreadNotice('Invalid input', [
-                                    'Please guess **one letter** at a time.',
-                                    `Or guess the **full word** (${gameState.word.length} letters).`,
-                                ]),
-                            ],
-                            flags: MessageFlags.IsComponentsV2,
-                        })
-                        .then((ms) => deletableCheck(ms, 2500));
-                    await messageDelete(m, 2500);
                     return;
                 }
+                await m
+                    .reply({
+                        components: [
+                            buildThreadNotice('Invalid input', [
+                                'Please guess **one letter** at a time.',
+                                `Or guess the **full word** (${gameState.word.length} letters).`,
+                            ]),
+                        ],
+                        flags: MessageFlags.IsComponentsV2,
+                    })
+                    .then((ms) => deletableCheck(ms, 2500));
+                await messageDelete(m, 2500);
+                return;
             }
 
             if (!letterPattern.test(m.content)) {
@@ -240,90 +243,106 @@ export class Hangman {
                 return;
             }
 
-            // If letter has already been guessed
-            if (letterPattern.test(m.content)) {
-                const letter = m.content.toLowerCase();
-                if (gameState.guessed.includes(letter)) {
-                    await m
-                        .reply({
-                            components: [
-                                buildThreadNotice('Already guessed', [
-                                    `You've already guessed \`${letter}\`. Try a different letter.`,
-                                ]),
-                            ],
-                            flags: MessageFlags.IsComponentsV2,
-                        })
-                        .then((ms) => deletableCheck(ms, 2500));
-                    await messageDelete(m, 2500);
-                } else {
-                    if (!gameState.word.includes(letter)) {
-                        gameState.hangmanState += 1;
-
-                        if (gameState.hangmanState >= 10) {
-                            // Game has ended
-                            gameState.showWord = true;
-                            thread.send({
-                                components: [
-                                    buildThreadNotice('Game over', [
-                                        '❌ No attempts left.',
-                                        `**Answer:** \`${gameState.word}\``,
-                                    ]),
-                                ],
-                                flags: MessageFlags.IsComponentsV2,
-                            });
-                            await messageDelete(m, 0);
-                            collector.stop();
-                        }
-                    }
-
-                    gameState.guessed += letter;
-                    await updateGameImage(thread, gameMessage);
-                    await messageDelete(m, 0);
-
-                    // Check if the word has been fully guessed
-                    const remainingLetters = gameState.word
-                        .split('')
-                        .filter((char) => !gameState.guessed.includes(char));
-                    if (remainingLetters.length === 0) {
-                        // Word is fully guessed
-                        gameState.showWord = true;
-                        await updateGameImage(thread, gameMessage);
-                        thread.send({
-                            components: [
-                                buildThreadNotice('Winner', [
-                                    `✅ ${interaction.member} solved the word!`,
-                                    `**Answer:** \`${gameState.word}\``,
-                                ]),
-                            ],
-                            flags: MessageFlags.IsComponentsV2,
-                        });
-                        collector.stop();
-                    }
-                }
-            }
-        });
-
-        collector.on('end', async (_, reason) => {
-            if (!gameMessage) {
-                // The API call failed; don't send the end message
-                await thread.setLocked(true);
+            const letter = m.content.toLowerCase();
+            if (gameState.guessed.includes(letter)) {
+                await m
+                    .reply({
+                        components: [
+                            buildThreadNotice('Already guessed', [
+                                `You've already guessed \`${letter}\`. Try a different letter.`,
+                            ]),
+                        ],
+                        flags: MessageFlags.IsComponentsV2,
+                    })
+                    .then((ms) => deletableCheck(ms, 2500));
+                await messageDelete(m, 2500);
                 return;
             }
-            if (reason === 'time') {
-                gameState.hangmanState = 10;
-                gameState.showWord = true;
-                await updateGameImage(thread, gameMessage);
-                thread.send({
+            if (!gameState.word.includes(letter)) {
+                gameState.hangmanState += 1;
+
+                if (gameState.hangmanState >= 10) {
+                    // Game has ended
+                    gameState.showWord = true;
+                    await thread.send({
+                        components: [
+                            buildThreadNotice('Game over', [
+                                '❌ No attempts left.',
+                                `**Answer:** \`${gameState.word}\``,
+                            ]),
+                        ],
+                        flags: MessageFlags.IsComponentsV2,
+                    });
+                    await updateGameImage(thread, gameMessage);
+                    collector.stop();
+                    await messageDelete(m, 0);
+                    return;
+                }
+            }
+
+            gameState.guessed += letter;
+            gameState.showWord = [...gameState.word].every((char) =>
+                gameState.guessed.includes(char)
+            );
+            await updateGameImage(thread, gameMessage);
+            if (gameState.showWord) {
+                await thread.send({
                     components: [
-                        buildThreadNotice('Time is up', [
-                            '⏱️ You ran out of time.',
+                        buildThreadNotice('Winner', [
+                            `✅ ${interaction.member} solved the word!`,
                             `**Answer:** \`${gameState.word}\``,
                         ]),
                     ],
                     flags: MessageFlags.IsComponentsV2,
                 });
+                collector.stop();
             }
-            await thread.setLocked(true);
+            await messageDelete(m, 0);
+        }
+
+        // A slow board update must not overwrite a later guess or announce a second winner.
+        let processing = false;
+        collector.on('collect', async (m) => {
+            if (processing && m.author.id === interaction.user.id) {
+                await m.react('⌛').catch(() => null);
+                return;
+            }
+            const player = m.author.id === interaction.user.id;
+            if (player) {
+                processing = true;
+            }
+            try {
+                await handleGuess(m);
+            } catch (error) {
+                log.warn('Could not process a Hangman guess', error);
+            } finally {
+                if (player) {
+                    processing = false;
+                }
+            }
+        });
+
+        collector.on('end', async (_, reason) => {
+            try {
+                if (reason === 'time') {
+                    gameState.hangmanState = 10;
+                    gameState.showWord = true;
+                    await updateGameImage(thread, gameMessage);
+                    await thread.send({
+                        components: [
+                            buildThreadNotice('Time is up', [
+                                '⏱️ You ran out of time.',
+                                `**Answer:** \`${gameState.word}\``,
+                            ]),
+                        ],
+                        flags: MessageFlags.IsComponentsV2,
+                    });
+                }
+            } catch (error) {
+                log.warn('Could not post the Hangman result', error);
+            }
+            await thread.setLocked(true).catch(() => null);
+            await thread.setArchived(true).catch(() => null);
         });
     }
 }

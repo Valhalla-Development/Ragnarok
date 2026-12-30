@@ -1,12 +1,11 @@
 import { Category } from '@discordx/utilities';
+import axios from 'axios';
 import { load } from 'cheerio';
 import {
     ButtonBuilder,
     ButtonStyle,
-    ChannelType,
     type CommandInteraction,
     ContainerBuilder,
-    codeBlock,
     MessageFlags,
     SeparatorSpacingSize,
     TextDisplayBuilder,
@@ -26,87 +25,48 @@ export class WOTD {
      */
     @Slash({ description: 'Display the Word of the Day' })
     async wotd(interaction: CommandInteraction): Promise<void> {
-        if (!interaction.channel || interaction.channel.type !== ChannelType.GuildText) {
-            return;
-        }
-
-        const replEm = (str: string) => {
-            const boldStart = /<em>/g;
-            const boldEnd = /<\/em>/g;
-            const nonLinkBold = /em>/g;
-            return str.replace(boldStart, '**').replace(boldEnd, '**').replace(nonLinkBold, '**');
-        };
-
+        await interaction.deferReply();
         try {
-            const today = new Date();
-            const dateKey = today.toISOString().slice(0, 10); // YYYY-MM-DD
+            const dateKey = new Date().toISOString().slice(0, 10);
             let cached = await WOTDModel.findOne({ Date: dateKey });
             log.info(`[WOTD] Cache ${cached ? 'hit' : 'miss'} for ${dateKey}`);
-            if (!cached) {
-                const url = 'https://www.merriam-webster.com/word-of-the-day';
-                const response = await fetch(url);
-
-                if (!response.ok) {
-                    log.warn(`[WOTD] Failed to fetch word of the day: ${response.statusText}`);
-                    if (!cached) {
-                        throw new Error('Unable to fetch Word of the Day and no cache available.');
+            if (!(cached?.Word && cached.Definition)) {
+                const { data } = await axios.get<string>(
+                    'https://www.merriam-webster.com/word-of-the-day',
+                    {
+                        maxContentLength: 2_000_000,
+                        responseType: 'text',
+                        timeout: 8000,
                     }
+                );
+                const $ = load(data);
+                const word = $('.word-and-pronunciation .word-header-txt').first().text().trim();
+                const paragraphs = $('.wod-definition-container').first().find('p');
+                const definition = paragraphs.eq(0).text().trim();
+                const example = paragraphs
+                    .eq(1)
+                    .text()
+                    .trim()
+                    .replace(/^\/\/\s*/, '');
+                // An error page or markup change must not poison today's cache.
+                if (!(word && definition) || word.length > 100) {
+                    throw new Error('Missing word or definition');
                 }
-
-                if (response.ok) {
-                    const body = await response.text();
-                    const $ = load(body);
-
-                    const wordClass = $('.word-and-pronunciation');
-                    const wordHeader = wordClass.find('.word-header-txt');
-                    const word = wordHeader.text();
-                    const typeFetch = $('.main-attr');
-                    const type = typeFetch.text();
-                    const syllablesFetch = $('.word-syllables');
-                    const syllables = syllablesFetch.text();
-
-                    let definitionText = '';
-                    let exampleText = '';
-
-                    const wordDef = $('.wod-definition-container');
-                    if (wordDef.length) {
-                        const def = wordDef.html();
-                        const wordDefSplit1 = def?.slice(def.indexOf('<p>') + 3);
-                        const wordDefSplit2 = wordDefSplit1?.split('</p>')[0];
-                        const repl = replEm(wordDefSplit2 || '');
-                        const output = repl.replace(
-                            /<a href="([^"]+)">([^<]+)<\/a>/g,
-                            '[**$2**]($1)'
-                        );
-                        definitionText = replEm(output);
-                    }
-
-                    const wordEx = $('.wod-definition-container p:eq(1)');
-                    if (wordEx.length) {
-                        const def = wordEx.html();
-                        const output = def
-                            ?.slice(3)
-                            .replace(/<a href="([^"]+)">([^<]+)<\/a>/g, '[**$2**]($1)');
-                        exampleText = replEm(output || '');
-                    }
-
-                    cached = await WOTDModel.findOneAndUpdate(
-                        { Date: dateKey },
-                        {
-                            $set: {
-                                Definition: definitionText,
-                                Example: exampleText,
-                                FetchedAt: new Date(),
-                                Syllables: syllables,
-                                Type: type,
-                                Word: word,
-                            },
+                cached = await WOTDModel.findOneAndUpdate(
+                    { Date: dateKey },
+                    {
+                        $set: {
+                            Definition: definition.slice(0, 1600),
+                            Example: example.slice(0, 1600),
+                            FetchedAt: new Date(),
+                            Syllables: $('.word-syllables').first().text().trim().slice(0, 120),
+                            Type: $('.main-attr').first().text().trim().slice(0, 120),
+                            Word: word,
                         },
-                        { returnDocument: 'after', upsert: true }
-                    );
-                }
+                    },
+                    { returnDocument: 'after', upsert: true }
+                );
             }
-
             if (!cached) {
                 throw new Error('Unable to load Word of the Day.');
             }
@@ -115,8 +75,8 @@ export class WOTD {
                 [
                     '# ✨ Word of the Day',
                     `> **${capitalise(cached.Word)}**`,
-                    `> *[ ${cached.Syllables} ]*`,
-                    `> *${cached.Type}*`,
+                    cached.Syllables ? `> *[ ${cached.Syllables} ]*` : '',
+                    cached.Type ? `> *${cached.Type}*` : '',
                 ].join('\n')
             );
 
@@ -154,16 +114,17 @@ export class WOTD {
                 .setURL('https://www.merriam-webster.com/word-of-the-day');
             container.addActionRowComponents((row) => row.addComponents(sourceButton));
 
-            await interaction.reply({
+            await interaction.editReply({
+                allowedMentions: { parse: [] },
                 components: [container],
                 flags: MessageFlags.IsComponentsV2,
             });
         } catch (error) {
+            log.warn('[WOTD] Could not load the daily word', error);
             await RagnarokComponent(
                 interaction,
-                'Error',
-                `An error occurred\n${codeBlock('text', `${error}`)}`,
-                true
+                'Word of the Day',
+                'The daily word is unavailable. Try again later or [read it at Merriam-Webster](https://www.merriam-webster.com/word-of-the-day).'
             );
         }
     }

@@ -739,17 +739,12 @@ export function scrambleWord(word: string): string {
         wordArray[randomIndex] = temporaryValue;
     }
 
-    return wordArray.join('');
+    const result = wordArray.join('');
+    // A valid shuffle can leave a short word unchanged. Rotate once in that case.
+    return result.toLowerCase() === word.toLowerCase() ? word.slice(1) + word.slice(0, 1) : result;
 }
 
-/**
- * Fetches a random word based on the input difficulty level, scrambles it, and retrieves its pronunciation, part of speech,
- * definition, and an example sentence from the Wordnik API.
- *
- * @param difficulty - The difficulty level of the word to be fetched: 'easy', 'medium', or 'hard'.
- * @returns A Promise that resolves to an object containing the original word, scrambled word, pronunciation, part of speech,
- * and an array of fields containing the definition and example sentence.
- */
+/** Fetch a playable word and its dictionary details from Valhalla. */
 export async function fetchAndScrambleWord(): Promise<{
     originalWord: string;
     scrambledWord: string;
@@ -766,15 +761,28 @@ export async function fetchAndScrambleWord(): Promise<{
     try {
         const response = await axios.get(url, {
             headers: { Authorization: `Bearer ${config.VALHALLA_API_KEY}` },
+            maxContentLength: 100_000,
+            timeout: 8000,
         });
 
         const { data } = response;
 
         const { word } = data;
+        if (
+            typeof word !== 'string' ||
+            !/^[a-z]{2,20}$/i.test(word) ||
+            new Set(word.toLowerCase()).size < 2 ||
+            !Array.isArray(data.definition) ||
+            !data.definition.every((line: unknown) => typeof line === 'string')
+        ) {
+            throw new Error('The word service returned an unplayable entry.');
+        }
         const scrambledWord = scrambleWord(word);
-        const { partOfSpeech } = data;
         const { definition } = data;
-        const { pronunciation } = data;
+        const partOfSpeech =
+            typeof data.partOfSpeech === 'string' ? data.partOfSpeech.slice(0, 120) : '';
+        const pronunciation =
+            typeof data.pronunciation === 'string' ? data.pronunciation.slice(0, 120) : '';
 
         const fieldArray: { name: string; value: string }[] = [];
         fieldArray.push({ name: '**Definition:**', value: `>>> *${definition.join('\n')}*` });
@@ -796,7 +804,6 @@ export async function fetchAndScrambleWord(): Promise<{
 /**
  * Fetches a random word from the Valhalla API.
  * @returns A Promise that resolves to a random word if successful or null if an error occurs.
- * @throws Throws an error if the request fails or if there is an unexpected response status.
  * @example
  * const randomWord = await getRandomWord();
  * console.log(randomWord);
@@ -810,11 +817,13 @@ export async function getRandomWord(): Promise<string | null> {
     try {
         const response = await axios.get(url, {
             headers: { Authorization: `Bearer ${config.VALHALLA_API_KEY}` },
+            maxContentLength: 100_000,
+            timeout: 8000,
         });
 
         if (response.status === 200) {
             const { word } = response.data;
-            return word;
+            return typeof word === 'string' && /^[a-z]{2,40}$/i.test(word) ? word : null;
         }
         log.error(`Valhalla word API returned ${response.status}`);
         return null;
