@@ -1,6 +1,6 @@
 import './Environment.js';
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
-import { ChannelType, Collection, PermissionsBitField } from 'discord.js';
+import { ChannelType, Collection, ContainerComponent, PermissionsBitField } from 'discord.js';
 import { MessageCreate } from '../src/events/MessageCreate.js';
 import { MessageReactionRemove } from '../src/events/MessageReactionRemove.js';
 import { MessageUpdate } from '../src/events/MessageUpdate.js';
@@ -10,6 +10,7 @@ import Honeypot from '../src/mongo/Honeypot.js';
 import Logging from '../src/mongo/Logging.js';
 import Rock from '../src/mongo/Rock.js';
 import StarBoard from '../src/mongo/StarBoard.js';
+import { buildHoneypotWarningContainer } from '../src/utils/Honeypot.js';
 import { log } from '../src/utils/Console.js';
 import { canShareAcrossChannels } from '../src/utils/MessagePolicy.js';
 
@@ -142,4 +143,33 @@ test('removing a star cannot delete a user message from the board', async () => 
         { id: 'voter' },
     ]);
     expect(message.delete).not.toHaveBeenCalled();
+});
+
+test('the live warning must match the stored action before a honeypot ban', async () => {
+    const { message, honeypot, run } = setup();
+    honeypot.mockResolvedValue({
+        ChannelId: message.channelId,
+        WarningMessageId: 'warning',
+        Mode: 'ban',
+    });
+    const update = spyOn(Honeypot, 'findOneAndUpdate').mockResolvedValue(null);
+    const warning = { id: 'warning', author: { id: 'bot' } };
+    message.channel.messages.fetch
+        .mockResolvedValueOnce({ ...warning, components: [] })
+        .mockResolvedValueOnce({
+            ...warning,
+            components: [
+                new ContainerComponent(buildHoneypotWarningContainer(0, 'softban').toJSON()),
+            ],
+        })
+        .mockResolvedValueOnce({
+            ...warning,
+            components: [new ContainerComponent(buildHoneypotWarningContainer(0, 'ban').toJSON())],
+        });
+    await run();
+    await run();
+    expect(message.member.ban).not.toHaveBeenCalled();
+    await run();
+    expect(message.member.ban).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledTimes(1);
 });

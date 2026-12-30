@@ -115,3 +115,31 @@ test('a former staff member cannot keep using an old staff panel', async () => {
         config.AI_STAFF_ROLE_IDS.pop();
     }
 });
+
+test('global usage reports stay private for both populated and empty results', async () => {
+    const { AIStats } = await import('../src/commands/moderation/AIStats.js');
+    const interaction = { ...panel(), guild: { id: '3' } };
+    const stats = new AIStats();
+    const find = spyOn(AIUser, 'find');
+    const top = [{ UserId: '22', TotalQueries: 10 }];
+    find.mockReturnValue({ sort: () => ({ limit: () => query(top) }) });
+    spyOn(AIUser, 'aggregate').mockReturnValue(query([{ total: 10 }]));
+    await stats.aistats(interaction);
+    expect(find).not.toHaveBeenCalled();
+    expect(interaction.reply).toHaveBeenCalledTimes(1);
+
+    config.AI_STAFF_ROLE_IDS.push('123');
+    try {
+        for (const expected of ['<@22>', 'No AI usage data']) {
+            const staff = { ...panel(), guild: { id: '3' } };
+            staff.member.roles.push('123');
+            await stats.aistats(staff);
+            expect(staff.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+            expect(staff.reply).not.toHaveBeenCalled();
+            expect(JSON.stringify(staff.editReply.mock.calls)).toContain(expected);
+            top.pop();
+        }
+    } finally {
+        config.AI_STAFF_ROLE_IDS.pop();
+    }
+});

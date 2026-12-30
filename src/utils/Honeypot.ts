@@ -2,8 +2,10 @@ import {
     ButtonBuilder,
     ButtonStyle,
     ChannelType,
+    ComponentType,
     ContainerBuilder,
     type Guild,
+    type Message,
     MessageFlags,
     SeparatorSpacingSize,
     TextDisplayBuilder,
@@ -20,6 +22,47 @@ export function resolveHoneypotMode(mode?: string | null): HoneypotMode {
     return mode === 'softban' ? 'softban' : 'ban';
 }
 
+function warningText(mode: HoneypotMode): string {
+    const actionLine =
+        mode === 'softban'
+            ? '## ⛔ Sending any message in this channel triggers an **immediate soft ban**.'
+            : '## ⛔ Sending any message in this channel triggers an **immediate ban**.';
+
+    const consequenceLine =
+        mode === 'softban'
+            ? '> You will be removed from the server and your recent messages purged.'
+            : '> You will be permanently banned and your recent messages purged.';
+
+    return [
+        actionLine,
+        '',
+        '> This channel is a trap for compromised and spam bots.',
+        consequenceLine,
+    ].join('\n');
+}
+
+// A Discord edit and a database write can fail independently. Only act on an
+// active warning that describes exactly the consequence we are about to apply.
+export function matchesHoneypotWarning(message: Message, mode: HoneypotMode): boolean {
+    return message.components.some(
+        (container) =>
+            container.type === ComponentType.Container &&
+            container.components.some(
+                (part) =>
+                    part.type === ComponentType.TextDisplay && part.content === warningText(mode)
+            ) &&
+            container.components.some(
+                (part) =>
+                    part.type === ComponentType.ActionRow &&
+                    part.components.some(
+                        (button) =>
+                            button.type === ComponentType.Button &&
+                            button.customId === 'honeypot:counter'
+                    )
+            )
+    );
+}
+
 /**
  * Builds the honeypot warning container with mode-aware copy and a live counter button.
  * @param actionCount - Number of successful honeypot actions taken in this guild.
@@ -31,24 +74,7 @@ export function buildHoneypotWarningContainer(
 ): ContainerBuilder {
     const header = new TextDisplayBuilder().setContent('# 🍯 Honeypot - Do NOT Post Here');
 
-    const actionLine =
-        mode === 'softban'
-            ? '## ⛔ Sending any message in this channel triggers an **immediate soft ban**.'
-            : '## ⛔ Sending any message in this channel triggers an **immediate ban**.';
-
-    const consequenceLine =
-        mode === 'softban'
-            ? '> You will be removed from the server and your recent messages purged.'
-            : '> You will be permanently banned and your recent messages purged.';
-
-    const warning = new TextDisplayBuilder().setContent(
-        [
-            actionLine,
-            '',
-            '> This channel is a trap for compromised and spam bots.',
-            consequenceLine,
-        ].join('\n')
-    );
+    const warning = new TextDisplayBuilder().setContent(warningText(mode));
 
     const counterButton = new ButtonBuilder()
         .setCustomId('honeypot:counter')

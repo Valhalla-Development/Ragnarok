@@ -8,12 +8,7 @@ import {
     TextDisplayBuilder,
 } from 'discord.js';
 import { Discord, Slash } from 'discordx';
-import {
-    getAITopUsers,
-    getAITotalQueryCount,
-    isAIGuildEnabled,
-    isAIStaff,
-} from '../../utils/ai/Index.js';
+import { getAITopUsers, getAITotalQueryCount, isAIStaff } from '../../utils/ai/Index.js';
 
 @Discord()
 @Category('Moderation')
@@ -23,18 +18,10 @@ export class AIStats {
         description: 'View AI usage statistics.',
     })
     async aistats(interaction: CommandInteraction): Promise<void> {
-        if (!interaction.guild) {
-            return;
-        }
-
-        const roleIds =
-            interaction.member &&
-            'roles' in interaction.member &&
-            'cache' in interaction.member.roles
-                ? Array.from(interaction.member.roles.cache.keys())
-                : [];
-
-        const canView = isAIStaff(roleIds, interaction.user.id) && interaction.member !== null;
+        const roles = interaction.member?.roles;
+        const roleIds = roles && 'cache' in roles ? Array.from(roles.cache.keys()) : roles;
+        const canView =
+            interaction.guild && interaction.member && isAIStaff(roleIds, interaction.user.id);
 
         if (!canView) {
             await interaction.reply({
@@ -45,27 +32,24 @@ export class AIStats {
             return;
         }
 
-        const [_enabled, total, top] = await Promise.all([
-            isAIGuildEnabled(interaction.guild.id),
-            getAITotalQueryCount(),
-            getAITopUsers(10),
-        ]);
+        // Counts span all servers, so keep the entire report private to staff.
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const [total, top] = await Promise.all([getAITotalQueryCount(), getAITopUsers(10)]);
         if (top.length === 0) {
-            await interaction.reply({
+            await interaction.editReply({
                 allowedMentions: { parse: [] },
                 content: 'No AI usage data found yet.',
-                flags: MessageFlags.Ephemeral,
             });
             return;
         }
 
         const lines = top.map(
             (entry, index) =>
-                `\`${index + 1}\` <@${entry.userId}> — \`${entry.totalQueries.toLocaleString()}\``
+                `\`${index + 1}\` <@${entry.userId}> · \`${entry.totalQueries.toLocaleString()}\``
         );
 
         const container = new ContainerBuilder()
-            .addTextDisplayComponents(new TextDisplayBuilder().setContent('# 📊 AI Usage Stats'))
+            .addTextDisplayComponents(new TextDisplayBuilder().setContent('# 📊 Global AI Usage'))
             .addSeparatorComponents((s) => s.setSpacing(SeparatorSpacingSize.Small))
             .addTextDisplayComponents(
                 new TextDisplayBuilder().setContent(
@@ -77,7 +61,7 @@ export class AIStats {
                 )
             );
 
-        await interaction.reply({
+        await interaction.editReply({
             allowedMentions: { parse: [] },
             components: [container],
             flags: MessageFlags.IsComponentsV2,

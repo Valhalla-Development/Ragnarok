@@ -19,7 +19,11 @@ import Honeypot from '../mongo/Honeypot.js';
 import Rock from '../mongo/Rock.js';
 import { buildAIGroupId, getAIChannelSettings, isAIEnabled, runAIChat } from '../utils/ai/Index.js';
 import { log } from '../utils/Console.js';
-import { editHoneypotWarningMessage, resolveHoneypotMode } from '../utils/Honeypot.js';
+import {
+    editHoneypotWarningMessage,
+    matchesHoneypotWarning,
+    resolveHoneypotMode,
+} from '../utils/Honeypot.js';
 import {
     blockAdvertisement,
     canShareAcrossChannels,
@@ -66,14 +70,18 @@ export class MessageCreate {
             const warning = await message.channel.messages
                 .fetch({ message: honeypotData.WarningMessageId, force: true })
                 .catch(() => null);
-            if (!warning || warning.author.id !== client.user?.id) {
+            const mode = resolveHoneypotMode(honeypotData.Mode);
+            if (
+                !warning ||
+                warning.author.id !== client.user?.id ||
+                !matchesHoneypotWarning(warning, mode)
+            ) {
                 log.warn(
-                    `Honeypot warning unavailable in channel ${message.channel.id}. Skipping action.`
+                    `Honeypot warning missing or outdated in channel ${message.channel.id}. Skipping action.`
                 );
                 return true;
             }
 
-            const mode = resolveHoneypotMode(honeypotData.Mode);
             let actionTaken = false;
 
             try {
@@ -116,7 +124,7 @@ export class MessageCreate {
                     actionCount: updated.ActionCount ?? 0,
                     channelId: updated.ChannelId,
                     messageId: updated.WarningMessageId,
-                    mode,
+                    mode: resolveHoneypotMode(updated.Mode),
                 });
             }
             return true;
