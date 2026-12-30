@@ -78,7 +78,7 @@ test('unexpected daily pages never become cached answers', async () => {
     expect(JSON.stringify(interaction.editReply.mock.calls)).toContain('Merriam-Webster');
 });
 
-test('word games defer privately and decline unplayable service results', async () => {
+test('word games acknowledge interactions and decline unplayable service results', async () => {
     config.VALHALLA_API_KEY = 'test';
     spyOn(log, 'error').mockImplementation(() => undefined);
     const get = spyOn(axios, 'get')
@@ -90,7 +90,15 @@ test('word games defer privately and decline unplayable service results', async 
     expect(first.channel.threads.create).not.toHaveBeenCalled();
     expect(first.editReply).toHaveBeenCalledTimes(1);
     const second = command();
-    await new Scramble().scramble(second);
+    const permissions = { has: () => true };
+    Object.assign(second, {
+        guildId: '1',
+        channelId: '2',
+        appPermissions: permissions,
+        memberPermissions: permissions,
+        isButton: () => false,
+    });
+    await new Scramble().scramble(undefined, undefined, undefined, second);
     expect(second.channel.send).not.toHaveBeenCalled();
     expect(second.editReply).toHaveBeenCalledTimes(1);
     expect(get.mock.calls.map(([, o]) => o.timeout)).toEqual([8000, 8000]);

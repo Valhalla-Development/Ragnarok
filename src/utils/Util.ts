@@ -761,10 +761,6 @@ export async function fetchAndScrambleWord() {
     return {
         originalWord: entry.word.toLowerCase(),
         scrambledWord: scrambleWord(entry.word).toLowerCase(),
-        pronunciation: entry.pronunciation.slice(0, 120),
-        partOfSpeech: entry.partOfSpeech.slice(0, 120),
-        definition: entry.definition,
-        fieldArray: entry.definition.map((value) => ({ name: 'Definition', value })),
     };
 }
 
