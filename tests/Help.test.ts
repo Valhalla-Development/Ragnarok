@@ -102,3 +102,54 @@ test('category navigation checks ownership with current interaction metadata', a
     await client.executeInteraction(menu);
     expect(JSON.stringify(menu.update.mock.calls[0])).toContain('/withdraw');
 });
+
+test('game help documents scoring, entry formats and the UTC reset', async () => {
+    for (const [name, details] of [
+        ['wordsearch', 'A2-D5'],
+        ['wordquiz', '25-second'],
+        ['scramble', 'Shuffle'],
+        ['daily', 'midnight UTC'],
+        ['hangman', '!stop'],
+        ['wotd', 'Merriam-Webster'],
+        ['dictionary', 'letters:teaf'],
+    ]) {
+        const slash = request(name);
+        await client.executeInteraction(slash);
+        const text = JSON.stringify(slash.reply.mock.calls[0][0].components);
+        expect(text).toContain(details);
+        if (name !== 'wotd') expect(text).toContain('enable the Valhalla word service');
+    }
+});
+
+test('DiscordX registers theme autocomplete and exposes public catalog choices without a game request', async () => {
+    const { config } = await import('../src/config/Config.js');
+    const { default: axios } = await import('axios');
+    const { spyOn } = await import('bun:test');
+    const original = config.VALHALLA_API_KEY;
+    const get = spyOn(axios, 'get').mockResolvedValue({
+        data: { themes: ['nature', 'travel'], difficulties: ['easy'], modes: ['quiz'] },
+    });
+    try {
+        config.VALHALLA_API_KEY = 'test';
+        for (const commandName of ['wordquiz', 'wordsearch', 'scramble']) {
+            const interaction = {
+                ...request(),
+                commandName,
+                type: InteractionType.ApplicationCommandAutocomplete,
+                options: {
+                    data: [],
+                    getFocused: (full: boolean) => (full ? { name: 'theme', value: 'nat' } : 'nat'),
+                },
+                isAutocomplete: () => true,
+                respond: mock(() => Promise.resolve()),
+            };
+            await new InteractionCreate().onInteraction([interaction], client);
+            expect(interaction.respond).toHaveBeenCalledWith([{ name: 'nature', value: 'nature' }]);
+        }
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(get.mock.calls[0][0]).toEndWith('/games');
+    } finally {
+        config.VALHALLA_API_KEY = original;
+        get.mockRestore();
+    }
+});

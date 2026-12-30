@@ -82,7 +82,7 @@ try {
     if (!config.VALHALLA_API_KEY.trim()) {
         log.warn(
             [
-                'Valhalla API key missing. Valhalla-powered word/Hangman/Scramble features are DISABLED.',
+                'Valhalla API key missing. Word games and dictionary search are disabled. Word of the Day will use Merriam-Webster.',
                 '- To enable: set VALHALLA_API_KEY (request via emailing ragnarlothbrokjr@proton.me)',
             ].join('\n')
         );

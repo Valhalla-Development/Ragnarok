@@ -88,10 +88,34 @@ function usageNotes(name: string): string[] {
             'Claim rewards when the timers expire. Deposit wallet coins to protect them from heists. Use **Refresh** to check your crops.',
         ];
     }
-    if (!isValhallaEnabled() && (name === 'hangman' || name === 'scramble')) {
-        return ['This game requires the bot owner to enable the word service.'];
+    const guides: Record<string, string> = {
+        wordsearch:
+            'Find words together in five minutes. Tap **Answer** with a word or two end cells like `A2-D5`. Either direction counts.',
+        wordquiz:
+            'One guess per player on each 25-second clue. The first correct choice earns one point. Ties share the win.',
+        scramble:
+            'Race to solve one word in three minutes. **Shuffle** gives you a private rearrangement. Try plain `/scramble` on older servers.',
+        daily: 'Play five private clues with one guess each. Resume with `/daily` until midnight UTC. Use `/daily standings:true` for today’s server scores.',
+        hangman:
+            'Guess in the game thread within 30 seconds of each turn. Type `!stop` to finish early.',
+        dictionary:
+            'Use `/dictionary word:part-time` for a definition or `/dictionary pattern:____ letters:teaf` to find four-letter words. Results are private.',
+        wotd: 'See the daily definition privately. The Valhalla word changes at midnight UTC. Merriam-Webster supplies a fallback.',
+    };
+    const guide = guides[name];
+    if (!guide) {
+        return [];
     }
-    return [];
+    const notes = [guide];
+    if (['wordsearch', 'wordquiz', 'scramble'].includes(name)) {
+        notes.push(
+            'Use the same seed and settings to repeat a puzzle. Only the host can cancel or replay the board.'
+        );
+    }
+    if (name !== 'wotd' && !isValhallaEnabled()) {
+        notes.push('The bot owner needs to enable the Valhalla word service.');
+    }
+    return notes;
 }
 
 /** Command registration fills Discord's caches. Missing IDs fall back to plain slash names. */

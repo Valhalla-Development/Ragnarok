@@ -64,6 +64,27 @@ Ragnarok is a multi-purpose Discord bot built with [discordx](https://discord-x.
 - **Find your rank.** Use `/leader mine:true` for server XP. For wealth, open `/economy`, choose **Leaderboard**, then **Find Me**. **Refresh** updates rewards and crop timers. Open a new panel after 15 minutes of inactivity.
 - **Manage your birthday.** Use `/birthday-set date:12/31` with just the month and day. Servers with birthdays enabled can display and announce it. Older entries still work and keep their original date until you replace or delete it. Use `/birthday-delete` to remove it everywhere. When `/birthdays` shows a partial list, use `/birthday` to check a specific member.
 
+### Word games
+
+Open a server text channel where you and Ragnarok can send messages. Use `/help search:wordquiz` or choose a theme from autocomplete.
+
+| Try this | How to play |
+| --- | --- |
+| `/wordsearch theme:nature count:5` | Work together for five minutes. Tap **Answer** and enter a word or its end cells, such as `A2-D5`. Words run in eight directions. Either order counts. The first person to find each word earns a point. |
+| `/wordquiz theme:science rounds:3` | Choose one of four buttons within 25 seconds. Each player gets one guess per clue. The first correct guess earns a point. Ties share the win. |
+| `/scramble theme:travel difficulty:medium seed:campfire` | Race to solve a word in three minutes. **Shuffle** shows a different arrangement privately. **Answer** opens a private form. |
+| `/daily` | Play the same five alternating scrambles and quiz questions as everyone in your server, privately. Each clue allows one guess. Pass for zero points, or pause and run the command again to resume. |
+| `/daily standings:true` | Check the top ten completed scores in this server. Earlier finishes break ties. Everyone gets a new challenge at midnight UTC. |
+| `/hangman length:5` | Use the game thread to guess one letter or the whole word. You have 30 seconds per turn. Type `!stop` to end early. |
+| `/wotd` | See the daily word, definition and next UTC reset privately. |
+| `/dictionary word:part-time` | Look up a headword privately. For a list, try `/dictionary pattern:____ letters:teaf`, combine filters with `prefix`, or browse with no options. Pick a result to open its definition. |
+
+Word Search, Word Quiz and Scramble each allow one active board per channel. Anyone with permission to send messages can join. Only the host can cancel or replay a board. **Replay** starts a fresh match with the same puzzle for up to ten minutes after the game ends. These boards and replay controls expire on restart.
+
+For a repeatable draw, choose the same theme, difficulty, count and seed. A seed is a public game code of 1 to 48 letters, digits, hyphens or underscores. Avoid using sensitive data. Easy words have 3 to 5 letters, medium 6 to 7 and hard 8 to 10. Leave difficulty blank to mix lengths. Word Search and Word Quiz accept 1 to 5 clues and default to 5.
+
+Daily progress survives restarts. Ragnarok stores a server-specific seed and each participant's ID, progress, score and finish time in MongoDB. These records expire at the next UTC midnight and MongoDB removes them during its periodic cleanup. Submitted guesses and answer keys are never saved in those records.
+
 ### For moderators
 
 - `/purge amount:50 user:@member` scans the latest 50 messages and deletes eligible matches. Omit the user to include everyone. Pinned messages and messages at least 14 days old are skipped.
@@ -105,6 +126,8 @@ Ragnarok is a multi-purpose Discord bot built with [discordx](https://discord-x.
 5. Copy `.env_example` to `.env` and configure your settings:
    - **Required:** `BOT_TOKEN` and `MONGO_URI` (a `mongodb://` or `mongodb+srv://` URI)
    - Bank transfers (`/give`) and heists (`/rob` and the economy panel) use transactions and require a MongoDB replica set or sharded cluster. A single-node replica set is sufficient for local development.
+   - Set `VALHALLA_API_KEY` on the server to enable word games. `VALHALLA_API_URI` defaults to `https://api.valhalladev.org/v1`. Use HTTPS or a loopback HTTP address for local testing. Credentials are sent in the bearer header.
+   - The themed games, daily challenge and dictionary need [Valhalla v1.3.0](https://github.com/Valhalla-Development/API/releases/tag/v1.3.0). On older servers, use plain `/scramble` and `/hangman`. Word of the Day can fall back to Merriam-Webster, including when no Valhalla key is configured. Busy services may ask you to wait before trying again.
    - [Bot Token Guide](https://github.com/reactiflux/discord-irc/wiki/Creating-a-discord-bot-&-getting-a-token)
    - [Channel ID Guide](https://support.discordapp.com/hc/en-us/articles/206346498-Where-can-I-find-my-User-Server-Message-ID-)
 
