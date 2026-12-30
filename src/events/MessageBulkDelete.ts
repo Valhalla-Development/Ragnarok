@@ -2,6 +2,7 @@ import { ChannelType, Events, MessageFlags, PermissionsBitField } from 'discord.
 import type { ArgsOf, Client } from 'discordx';
 import { Discord, On } from 'discordx';
 import Logging from '../mongo/Logging.js';
+import { forgetGameBoard } from '../utils/games/Sessions.js';
 import { clearDeletedHoneypotWarning } from '../utils/Honeypot.js';
 import { RagnarokContainer } from '../utils/Util.js';
 
@@ -17,6 +18,9 @@ export class MessageBulkDelete {
      */
     @On({ event: Events.MessageBulkDelete })
     async onMessageDelete([messages]: ArgsOf<'messageDeleteBulk'>, client: Client) {
+        for (const id of messages.keys()) {
+            forgetGameBoard(id);
+        }
         if (!messages.first()) {
             return;
         }

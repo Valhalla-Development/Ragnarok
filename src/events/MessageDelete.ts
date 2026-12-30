@@ -2,6 +2,7 @@ import { ChannelType, Events, MessageFlags, PermissionsBitField } from 'discord.
 import type { ArgsOf } from 'discordx';
 import { Discord, On } from 'discordx';
 import Logging from '../mongo/Logging.js';
+import { forgetGameBoard } from '../utils/games/Sessions.js';
 import { clearDeletedHoneypotWarning } from '../utils/Honeypot.js';
 import { RagnarokContainer } from '../utils/Util.js';
 
@@ -13,6 +14,7 @@ export class MessageDelete {
      */
     @On({ event: Events.MessageDelete })
     async onMessageDelete([message]: ArgsOf<'messageDelete'>) {
+        forgetGameBoard(message.id);
         if (!message.guild) {
             return;
         }
