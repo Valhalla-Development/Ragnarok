@@ -85,7 +85,7 @@ test('word games defer privately and decline unplayable service results', async 
         .mockResolvedValueOnce({ status: 200, data: { word: 'not-playable' } })
         .mockResolvedValueOnce({ status: 200, data: { word: 'aa', definition: [] } });
     const first = command();
-    await new Hangman().hangman(first);
+    await new Hangman().hangman(undefined, first);
     expect(first.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
     expect(first.channel.threads.create).not.toHaveBeenCalled();
     expect(first.editReply).toHaveBeenCalledTimes(1);
@@ -118,10 +118,10 @@ test('concurrent Hangman answers produce a single final board and winner', async
     const get = spyOn(axios, 'get')
         .mockResolvedValueOnce({ status: 200, data: { word: 'fjord' } })
         .mockResolvedValue({
-            data: Buffer.from('image'),
+            data: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
             headers: { 'content-type': 'image/jpeg' },
         });
-    await new Hangman().hangman(interaction);
+    await new Hangman().hangman(undefined, interaction);
     const message = {
         author: interaction.user,
         content: 'fjord',

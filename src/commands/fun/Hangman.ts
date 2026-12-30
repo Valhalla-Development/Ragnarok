@@ -1,6 +1,6 @@
 import { Category } from '@discordx/utilities';
-import axios, { type AxiosResponse } from 'axios';
 import {
+    ApplicationCommandOptionType,
     AttachmentBuilder,
     ChannelType,
     type CommandInteraction,
@@ -12,9 +12,10 @@ import {
     TextDisplayBuilder,
     type ThreadChannel,
 } from 'discord.js';
-import { Discord, Slash } from 'discordx';
-import { config, isValhallaEnabled } from '../../config/Config.js';
+import { Discord, Slash, SlashOption } from 'discordx';
+import { isValhallaEnabled } from '../../config/Config.js';
 import { log } from '../../utils/Console.js';
+import { gameError, hangmanImage, ValhallaError } from '../../utils/games/Valhalla.js';
 import {
     deletableCheck,
     getRandomWord,
@@ -28,7 +29,17 @@ const cooldownSeconds = 1;
 @Category('Fun')
 export class Hangman {
     @Slash({ description: 'Test your word-guessing skills in a thrilling game of Hangman' })
-    async hangman(interaction: CommandInteraction) {
+    async hangman(
+        @SlashOption({
+            name: 'length',
+            type: ApplicationCommandOptionType.Integer,
+            minValue: 2,
+            maxValue: 20,
+            description: 'Word length from 2 to 20, or leave blank for any length',
+        })
+        length: number | undefined,
+        interaction: CommandInteraction
+    ) {
         if (!interaction.channel || interaction.channel.type !== ChannelType.GuildText) {
             await RagnarokComponent(
                 interaction,
@@ -68,13 +79,21 @@ export class Hangman {
         }
 
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const word = await getRandomWord();
-
+        let word: string | null;
+        try {
+            word = await getRandomWord(length);
+        } catch (error) {
+            if (!(length && error instanceof ValhallaError && [400, 404].includes(error.status))) {
+                await RagnarokComponent(interaction, 'Hangman', gameError(error), true);
+                return;
+            }
+            word = null;
+        }
         if (!word) {
             await RagnarokComponent(
                 interaction,
-                'Error',
-                "Couldn't start Hangman (failed to get a word). Please try again in a moment.",
+                'Hangman',
+                'No word of that length is available. Try another length or leave it blank.',
                 true
             );
             return;
@@ -94,39 +113,28 @@ export class Hangman {
                 .addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join('\n')));
 
         async function updateGameImage(channel: ThreadChannel, messageToUpdate?: Message) {
-            let response: AxiosResponse<Buffer>;
             try {
-                response = await axios.get(`${config.VALHALLA_API_URI}/hangman`, {
-                    headers: { Authorization: `Bearer ${config.VALHALLA_API_KEY}` },
-                    params: {
-                        guessed: gameState.guessed,
-                        hangmanState: gameState.hangmanState,
-                        showWord: gameState.showWord,
-                        word: gameState.word,
-                    },
-                    maxContentLength: 8_000_000,
-                    timeout: 8000,
-                    responseType: 'arraybuffer',
+                const image = await hangmanImage({ ...gameState });
+                const letters = [...gameState.word].map((letter) =>
+                    gameState.showWord || gameState.guessed.includes(letter) ? letter : 'blank'
+                );
+                const attachment = new AttachmentBuilder(image, {
+                    name: image[0] === 0x89 ? 'Hangman.png' : 'Hangman.jpg',
+                    description: `Hangman. ${gameState.hangmanState} of 10 misses. ${letters.join(', ')}. Guessed letters: ${gameState.guessed.split('').join(', ') || 'none'}.`,
                 });
-
-                if (
-                    !response.data?.byteLength ||
-                    /text|json/i.test(String(response.headers['content-type'] ?? ''))
-                ) {
-                    throw new Error('Invalid game image');
-                }
-                const attachment = new AttachmentBuilder(response.data, { name: 'Hangman.jpg' });
 
                 if (messageToUpdate) {
                     return await messageToUpdate.edit({ attachments: [], files: [attachment] });
                 }
                 return await channel.send({ files: [attachment] });
-            } catch {
+            } catch (error) {
                 await channel.send({
                     components: [
                         buildThreadNotice('Error', [
                             '❌ I could not generate the Hangman board right now.',
-                            'Please try again in a moment.',
+                            error instanceof ValhallaError
+                                ? gameError(error)
+                                : 'Please try again in a moment.',
                         ]),
                     ],
                     flags: MessageFlags.IsComponentsV2,
@@ -142,7 +150,7 @@ export class Hangman {
         });
 
         await interaction.editReply({
-            content: `Play Hangman in ${thread}. Guess a letter or the whole word within 30 seconds.`,
+            content: `Play Hangman in ${thread}. Guess a letter or the whole word within 30 seconds. Type !stop to end the game.`,
         });
         const gameMessage = await updateGameImage(thread);
         if (!gameMessage) {
@@ -171,6 +179,10 @@ export class Hangman {
                 return;
             }
 
+            if (m.content.trim().toLowerCase() === '!stop') {
+                collector.stop('cancel');
+                return;
+            }
             collector.resetTimer();
 
             const remainingCooldown = nextGuess - Date.now();
@@ -324,6 +336,9 @@ export class Hangman {
 
         collector.on('end', async (_, reason) => {
             try {
+                if (reason === 'cancel') {
+                    await thread.send({ content: 'Hangman ended by the player.' });
+                }
                 if (reason === 'time') {
                     gameState.hangmanState = 10;
                     gameState.showWord = true;

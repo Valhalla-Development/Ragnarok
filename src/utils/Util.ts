@@ -4,7 +4,6 @@ import {
     type ITitle,
     TitleMainType,
 } from '@valhalladev/movier';
-import axios from 'axios';
 import {
     ActivityType,
     ButtonBuilder,
@@ -30,12 +29,14 @@ import {
 } from 'discord.js';
 import type { Client } from 'discordx';
 import mongoose from 'mongoose';
-import { config, isValhallaEnabled } from '../config/Config.js';
+import { z } from 'zod';
+import { config } from '../config/Config.js';
 import Balance from '../mongo/Balance.js';
 import Level from '../mongo/Level.js';
 import LevelConfig from '../mongo/LevelConfig.js';
 import { log } from './Console.js';
 import { ecoPrices } from './economy/Config.js';
+import { valhallaGet, wordEntrySchema } from './games/Valhalla.js';
 
 const xpCooldown = new Set<string>();
 const xpCooldownSeconds = 60;
@@ -744,91 +745,35 @@ export function scrambleWord(word: string): string {
     return result.toLowerCase() === word.toLowerCase() ? word.slice(1) + word.slice(0, 1) : result;
 }
 
-/** Fetch a playable word and its dictionary details from Valhalla. */
-export async function fetchAndScrambleWord(): Promise<{
-    originalWord: string;
-    scrambledWord: string;
-    pronunciation: string;
-    partOfSpeech: string;
-    definition: string[];
-    fieldArray: { name: string; value: string }[];
-}> {
-    if (!isValhallaEnabled()) {
-        throw new Error('Valhalla word service is disabled (missing VALHALLA_API_KEY).');
-    }
-    const url = `${config.VALHALLA_API_URI}/wordEnhanced`;
-
-    try {
-        const response = await axios.get(url, {
-            headers: { Authorization: `Bearer ${config.VALHALLA_API_KEY}` },
-            maxContentLength: 100_000,
-            timeout: 8000,
-        });
-
-        const { data } = response;
-
-        const { word } = data;
-        if (
-            typeof word !== 'string' ||
-            !/^[a-z]{2,20}$/i.test(word) ||
-            new Set(word.toLowerCase()).size < 2 ||
-            !Array.isArray(data.definition) ||
-            !data.definition.every((line: unknown) => typeof line === 'string')
-        ) {
-            throw new Error('The word service returned an unplayable entry.');
-        }
-        const scrambledWord = scrambleWord(word);
-        const { definition } = data;
-        const partOfSpeech =
-            typeof data.partOfSpeech === 'string' ? data.partOfSpeech.slice(0, 120) : '';
-        const pronunciation =
-            typeof data.pronunciation === 'string' ? data.pronunciation.slice(0, 120) : '';
-
-        const fieldArray: { name: string; value: string }[] = [];
-        fieldArray.push({ name: '**Definition:**', value: `>>> *${definition.join('\n')}*` });
-
-        return {
-            definition,
-            fieldArray,
-            originalWord: word,
-            partOfSpeech,
-            pronunciation,
-            scrambledWord,
-        };
-    } catch (error) {
-        log.error('Failed to fetch and scramble word', error);
-        throw error;
-    }
+// Older Valhalla servers provide dictionary words without curated rounds.
+export async function fetchAndScrambleWord() {
+    const entry = await valhallaGet(
+        '/wordEnhanced',
+        wordEntrySchema.extend({
+            word: z
+                .string()
+                .regex(/^[a-z]{2,20}$/i)
+                .refine((value) => new Set(value.toLowerCase()).size > 1),
+            pronunciation: z.string().optional().default(''),
+            partOfSpeech: z.string().optional().default(''),
+        })
+    );
+    return {
+        originalWord: entry.word.toLowerCase(),
+        scrambledWord: scrambleWord(entry.word).toLowerCase(),
+        pronunciation: entry.pronunciation.slice(0, 120),
+        partOfSpeech: entry.partOfSpeech.slice(0, 120),
+        definition: entry.definition,
+        fieldArray: entry.definition.map((value) => ({ name: 'Definition', value })),
+    };
 }
 
-/**
- * Fetches a random word from the Valhalla API.
- * @returns A Promise that resolves to a random word if successful or null if an error occurs.
- * @example
- * const randomWord = await getRandomWord();
- * console.log(randomWord);
- */
-export async function getRandomWord(): Promise<string | null> {
-    if (!isValhallaEnabled()) {
-        return null;
-    }
-    const url = `${config.VALHALLA_API_URI}/word`;
-
-    try {
-        const response = await axios.get(url, {
-            headers: { Authorization: `Bearer ${config.VALHALLA_API_KEY}` },
-            maxContentLength: 100_000,
-            timeout: 8000,
-        });
-
-        if (response.status === 200) {
-            const { word } = response.data;
-            return typeof word === 'string' && /^[a-z]{2,40}$/i.test(word) ? word : null;
-        }
-        log.error(`Valhalla word API returned ${response.status}`);
-        return null;
-    } catch (error) {
-        log.error('Failed to fetch a random word', error);
-        return null;
-    }
+/** A legacy server may silently ignore length. Never start a game of the wrong size. */
+export async function getRandomWord(length?: number | null) {
+    const result = await valhallaGet(
+        '/word',
+        z.object({ word: z.string().regex(/^[a-z]{2,32}$/i) }),
+        length ? { length } : {}
+    );
+    return !length || result.word.length === length ? result.word.toLowerCase() : null;
 }
