@@ -90,6 +90,41 @@ test('current, legacy, and exhausted announcement markers skip all Discord looku
     expect(claim).not.toHaveBeenCalled();
 });
 
+test('legacy strings and mixed arrays become a map without losing another server’s newest claim', async () => {
+    const { client, find, claim, birthday } = setup();
+    const now = moment();
+    const recent = now.unix() - 60;
+    const old = `111-${now.year() - 1}`;
+    find.mockReturnValue({ lean: async () => [
+        { ...birthday, LastRun: [old, { 222: recent }, { 222: 1 }, null, 42, `333-${now.year()}`] },
+        { ...birthday, LastRun: old },
+    ] });
+    expect(await runBirthdayAnnouncements(client)).toEqual({ claimed: 2, sent: 2 });
+    const previous = claim.mock.calls.map(([, pipeline]) =>
+        pipeline[0].$set.LastRun.$mergeObjects[0].$cond
+    );
+    expect(previous[0]).toEqual([
+        { $eq: [{ $type: '$LastRun' }, 'object'] },
+        '$LastRun',
+        { $literal: { 222: recent, 333: expect.any(Number) } },
+    ]);
+    expect(previous[1][2]).toEqual({ $literal: {} });
+});
+
+test('current-year legacy markers skip the matching server before Discord lookups', async () => {
+    const { client, find, configs, guild, claim, birthday } = setup();
+    client.guilds.cache.set('111', guild);
+    configs.mockReturnValue({ lean: async () => [{ GuildId: '111', ChannelId: 'channel' }] });
+    const marker = `111-${moment().year()}`;
+    find.mockReturnValue({ lean: async () => [
+        { ...birthday, LastRun: marker },
+        { ...birthday, LastRun: [null, marker] },
+    ] });
+    expect(await runBirthdayAnnouncements(client)).toEqual({ claimed: 0, sent: 0 });
+    expect(guild.members.fetch).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
+});
+
 test('cron resolves uncached users in one batch, only claiming current server members', async () => {
     const { client, find, configs, guild, claim, birthday } = setup();
     find.mockReturnValue({ lean: async () => [birthday, { ...birthday, UserId: 'unrelated' }] });

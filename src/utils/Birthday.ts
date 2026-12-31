@@ -98,6 +98,27 @@ async function birthdayMembers(guild: Guild, ids: string[]) {
     return members;
 }
 
+// Earlier versions stored guild-year strings, then arrays of timestamp maps.
+// A birthday selected for today with this year's marker was already announced.
+function announcementRuns(value: unknown, now: moment.Moment) {
+    const runs: Record<string, number> = {};
+    for (const entry of Array.isArray(value) ? value : [value]) {
+        if (typeof entry === 'string') {
+            const match = /^(\d+)-(\d{4})$/.exec(entry);
+            if (match?.[1] && Number(match[2]) === now.year()) {
+                runs[match[1]] = now.unix();
+            }
+        } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+            for (const [id, timestamp] of Object.entries(entry)) {
+                if (typeof timestamp === 'number' && timestamp > (runs[id] ?? 0)) {
+                    runs[id] = timestamp;
+                }
+            }
+        }
+    }
+    return runs;
+}
+
 /**
  * Announce today's birthdays for every configured guild this process has.
  * Uses an atomic LastRun claim so concurrent ticks cannot double-ping.
@@ -122,6 +143,10 @@ export async function runBirthdayAnnouncements(client: Client): Promise<{
         return { claimed: 0, sent: 0 };
     }
 
+    const candidates = birthdays.map((birthday) => ({
+        ...birthday,
+        runs: announcementRuns(birthday.LastRun, now),
+    }));
     const birthdayConfigs = await BirthdayConfig.find({
         GuildId: { $in: guildIds },
         ChannelId: { $ne: null },
@@ -145,16 +170,13 @@ export async function runBirthdayAnnouncements(client: Client): Promise<{
 
             // Skip known claims and exhausted retries before touching Discord. The atomic
             // claim below is still authoritative when two ticks read the same snapshot.
-            const pending = birthdays.filter((birthday) => {
+            const pending = candidates.filter((birthday) => {
                 if (!birthday.UserId) {
                     return false;
                 }
-                const lastRuns = Array.isArray(birthday.LastRun)
-                    ? birthday.LastRun
-                    : [birthday.LastRun];
                 const attempts = birthday.AnnouncementAttempts?.[guildId];
                 return !(
-                    lastRuns.some((run) => run?.[guildId] > cutoff) ||
+                    (birthday.runs[guildId] ?? 0) > cutoff ||
                     (attempts?.Date === attemptDate && attempts.Count >= 3)
                 );
             });
@@ -181,19 +203,13 @@ export async function runBirthdayAnnouncements(client: Client): Promise<{
                         return;
                     }
 
-                    // Older rows stored an array of per-guild claims. Carry every guild's
-                    // marker forward when converting such a row to the current object form.
+                    // Once any worker converts this row, merge into the live object.
+                    // Reusing the snapshot then could overwrite another guild's claim.
                     const previousRuns = {
                         $cond: [
-                            { $isArray: '$LastRun' },
-                            {
-                                $reduce: {
-                                    input: '$LastRun',
-                                    initialValue: {},
-                                    in: { $mergeObjects: ['$$value', '$$this'] },
-                                },
-                            },
-                            { $ifNull: ['$LastRun', {}] },
+                            { $eq: [{ $type: '$LastRun' }, 'object'] },
+                            '$LastRun',
+                            { $literal: birthday.runs },
                         ],
                     };
                     const claimedDoc = await Birthdays.findOneAndUpdate(
