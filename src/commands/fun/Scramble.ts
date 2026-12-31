@@ -10,6 +10,7 @@ import {
     MessageFlags,
     ModalBuilder,
     type ModalSubmitInteraction,
+    SeparatorSpacingSize,
     TextDisplayBuilder,
     TextInputBuilder,
     TextInputStyle,
@@ -23,6 +24,7 @@ import {
     SlashOption,
 } from 'discordx';
 import { log } from '../../utils/Console.js';
+import { addWordDetails, lookupWord, type WordEntry } from '../../utils/games/Dictionary.js';
 import { type GameSession, GameSessions } from '../../utils/games/Sessions.js';
 import {
     type GameOptions,
@@ -31,12 +33,13 @@ import {
     themeAutocomplete,
     ValhallaError,
 } from '../../utils/games/Valhalla.js';
-import { fetchAndScrambleWord, scrambleWord } from '../../utils/Util.js';
+import { capitalise, fetchAndScrambleWord, scrambleWord } from '../../utils/Util.js';
 
 interface Puzzle {
     answer: string;
     category: string;
     clue?: string;
+    entry?: WordEntry;
     letters: string;
 }
 interface Race {
@@ -72,53 +75,97 @@ async function draw(options: GameOptions): Promise<Puzzle> {
         return {
             letters: legacy.scrambledWord,
             answer: legacy.originalWord,
+            entry: legacy.entry,
             category: 'Classic · random word',
         };
     }
 }
 
-function render(session: GameSession<Race>, reason?: 'timeout' | 'complete' | 'cancel') {
+async function render(session: GameSession<Race>, reason?: 'timeout' | 'complete' | 'cancel') {
     const { id, hostId, data, expiresAt } = session;
     const { puzzle, winner } = data;
-    const status = winner
-        ? `🏆 <@${winner}> solved it!`
-        : data.cancelled
-          ? 'Cancelled by the host'
-          : 'Time’s up';
-    const text = [
-        `## 🔀 Scramble · ${puzzle.category}`,
-        `### \`${[...puzzle.letters.toUpperCase()].join(' ')}\``,
-        puzzle.clue,
-        reason
-            ? status
-            : `**${puzzle.letters.length} letters** · Ends <t:${Math.ceil(expiresAt / 1000)}:R>`,
-        reason
-            ? '-# The host can replay this puzzle for 10 minutes.'
-            : `Anyone can answer. First correct guess wins. Shuffle only changes your view.\n-# Host <@${hostId}>`,
-    ].filter(Boolean);
     const button = (
         action: string,
         label: string,
-        style: ButtonStyle.Primary | ButtonStyle.Secondary
+        style: ButtonStyle.Success | ButtonStyle.Secondary
     ) =>
         new ButtonBuilder().setCustomId(`scramble:${id}:${action}`).setLabel(label).setStyle(style);
-    const controls = reason
-        ? [button('replay', 'Replay', ButtonStyle.Primary)]
-        : [
-              button('guess', 'Answer', ButtonStyle.Primary),
-              button('shuffle', 'Shuffle', ButtonStyle.Secondary),
-              button('cancel', 'Cancel', ButtonStyle.Secondary),
-          ];
-    return new ContainerBuilder()
-        .setAccentColor(winner ? 0x22_c5_5e : 0x83_72_e8)
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(text.join('\n')))
-        .addActionRowComponents((row) => row.addComponents(...controls));
+    const card = new ContainerBuilder();
+    const scrambled = `Scrambled: \`${puzzle.letters}\``;
+    if (!reason) {
+        return card
+            .addTextDisplayComponents(new TextDisplayBuilder().setContent('## 🔀 Scramble'))
+            .addSeparatorComponents((s) => s.setSpacing(SeparatorSpacingSize.Small))
+            .addTextDisplayComponents(
+                new TextDisplayBuilder().setContent(
+                    [
+                        `**Scrambled:** \`${puzzle.letters}\``,
+                        ...(puzzle.clue ? [`> *${puzzle.clue}*`] : []),
+                        '',
+                        'Click **Answer** to submit your guess.',
+                        `-# ${puzzle.category} · ${puzzle.letters.length} letters · Ends <t:${Math.ceil(expiresAt / 1000)}:R> · Host <@${hostId}>`,
+                    ].join('\n')
+                )
+            )
+            .addSeparatorComponents((s) => s.setSpacing(SeparatorSpacingSize.Small))
+            .addActionRowComponents((row) =>
+                row.addComponents(
+                    button('guess', 'Answer', ButtonStyle.Success),
+                    button('shuffle', 'Shuffle', ButtonStyle.Secondary),
+                    button('cancel', 'Cancel', ButtonStyle.Secondary)
+                )
+            );
+    }
+
+    const replay = button('replay', 'Replay', ButtonStyle.Secondary);
+    if (data.cancelled || reason === 'cancel') {
+        return card
+            .addTextDisplayComponents(
+                new TextDisplayBuilder().setContent(
+                    `# Scramble Ended\n\n> ${scrambled}\n> Cancelled by the host.`
+                )
+            )
+            .addSeparatorComponents((s) => s.setSpacing(SeparatorSpacingSize.Small))
+            .addActionRowComponents((row) => row.addComponents(replay));
+    }
+
+    // Only closed rounds reveal the word. Keep the result usable if the dictionary is offline.
+    const summary = [
+        winner ? '# 🏆 Scramble Winner' : '# Scramble Ended',
+        '',
+        ...(winner ? [`> Solved by: <@${winner}>`] : []),
+        `> ${scrambled}`,
+        ...(winner ? [] : ["> Time's up. Nobody solved it."]),
+        `> Answer: **${capitalise(puzzle.answer)}**`,
+    ];
+    card.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(summary.join('\n'))
+    ).addSeparatorComponents((s) => s.setSpacing(SeparatorSpacingSize.Large));
+
+    puzzle.entry ??= await lookupWord(puzzle.answer).catch(() => undefined);
+    const details = puzzle.entry ?? {
+        word: puzzle.answer,
+        pronunciation: '',
+        partOfSpeech: '',
+        definition: puzzle.clue ? [puzzle.clue] : [],
+    };
+    return addWordDetails(card, '## 📖 Word Details', details)
+        .addSeparatorComponents((s) => s.setSpacing(SeparatorSpacingSize.Small))
+        .addActionRowComponents((row) =>
+            row.addComponents(
+                new ButtonBuilder()
+                    .setLabel('Explore this word')
+                    .setStyle(ButtonStyle.Link)
+                    .setURL(`https://www.merriam-webster.com/dictionary/${puzzle.answer}`),
+                replay
+            )
+        );
 }
 
 @Discord()
 @Category('Fun')
 export class Scramble {
-    private readonly sessions = new GameSessions<Race>();
+    private readonly sessions = new GameSessions<Race>({ replaceResultOnReplay: true });
 
     @Slash({
         description: 'Race to unscramble a word. Pick a theme or replay a puzzle with a seed.',
@@ -208,7 +255,7 @@ export class Scramble {
         }
         await interaction.showModal(
             new ModalBuilder()
-                .setTitle('Scramble')
+                .setTitle('Scramble Word')
                 .setCustomId(`scramble:${id}:submit`)
                 .addLabelComponents(
                     new LabelBuilder()

@@ -66,7 +66,7 @@ export async function handleBaltop(
             const place = start + index;
             const name = player.UserId ? `<@${player.UserId}>` : 'Unknown player';
             const marker = player.UserId === userId ? ' **(you)**' : '';
-            return `${medals[place] ?? '🔹'} **#${place + 1}** ${name}${marker} · 💰 \`${(player.Total ?? 0).toLocaleString('en')}\``;
+            return `${medals[place] ?? '🔹'} **#${place + 1}** ${name}${marker}\n\u3000\u3000💰 \`${(player.Total ?? 0).toLocaleString('en')}\``;
         });
 
         const backButton = ButtonBuilder.from(homeButton.toJSON())
@@ -78,14 +78,21 @@ export async function handleBaltop(
             .setStyle(ButtonStyle.Secondary)
             .setDisabled(players.some((player) => player.UserId === userId));
         const header = new TextDisplayBuilder().setContent(
-            `# 💎 Hall of Fame\n> Page ${page + 1} of ${totalPages} · ${count.toLocaleString('en')} ranked`
+            [
+                '# 💎 Hall of Fame',
+                '',
+                totalPages > 1 ? `> Page: ${page + 1}/${totalPages}` : '',
+            ].join('\n')
         );
 
         return new ContainerBuilder()
             .addTextDisplayComponents(header)
             .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Small))
             .addTextDisplayComponents(
-                new TextDisplayBuilder().setContent(lines.join('\n') || 'This page is now empty.')
+                new TextDisplayBuilder().setContent(
+                    lines.join('\n\n') || 'This page is now empty.'
+                ),
+                new TextDisplayBuilder().setContent(`-# ${count.toLocaleString('en')} ranked`)
             )
             .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Small))
             .addActionRowComponents((row) =>

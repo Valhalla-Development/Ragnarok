@@ -1,5 +1,11 @@
-import { escapeMarkdown, TextDisplayBuilder } from 'discord.js';
+import {
+    type ContainerBuilder,
+    escapeMarkdown,
+    SeparatorSpacingSize,
+    TextDisplayBuilder,
+} from 'discord.js';
 import { z } from 'zod';
+import { capitalise } from '../Util.js';
 import { valhallaGet, wordEntrySchema } from './Valhalla.js';
 
 const entrySchema = wordEntrySchema.extend({
@@ -67,6 +73,48 @@ export function dailyWord(date: string) {
         resetAt: z.iso.datetime().refine((reset) => Date.parse(reset) === nextMidnight),
     });
     return valhallaGet('/daily', schema, { date });
+}
+
+/** Shared by the daily word and the word revealed at the end of a Scramble round. */
+export function addWordDetails(
+    container: ContainerBuilder,
+    heading: string,
+    entry: WordEntry,
+    example?: string
+) {
+    // Leave space in Discord's 4,000-character budget for the header and result.
+    const bounded = (value: string, limit: number) => {
+        const text = escapeMarkdown(value.trim());
+        return text.length > limit ? `${text.slice(0, limit - 1).toWellFormed()}…` : text;
+    };
+    const header = [
+        heading,
+        `> **${bounded(capitalise(entry.word), 100)}**`,
+        entry.pronunciation && `> *[ ${bounded(entry.pronunciation, 120)} ]*`,
+        entry.partOfSpeech && `> *${bounded(entry.partOfSpeech, 120)}*`,
+    ];
+    container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(header.filter(Boolean).join('\n'))
+    );
+
+    const definition = bounded(entry.definition.join('\n'), example ? 1600 : 2800);
+    if (definition) {
+        container
+            .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Large))
+            .addTextDisplayComponents(
+                new TextDisplayBuilder().setContent(`## 📘 Definition\n\n>>> *${definition}*`)
+            );
+    }
+    if (example) {
+        container
+            .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Large))
+            .addTextDisplayComponents(
+                new TextDisplayBuilder().setContent(
+                    `## 📝 Example\n\n>>> ${bounded(example, 1600)}`
+                )
+            );
+    }
+    return container;
 }
 
 /** Leave room for the search summary and pagination on the same Components V2 message. */

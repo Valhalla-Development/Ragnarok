@@ -759,6 +759,7 @@ export async function fetchAndScrambleWord() {
         })
     );
     return {
+        entry,
         originalWord: entry.word.toLowerCase(),
         scrambledWord: scrambleWord(entry.word).toLowerCase(),
     };

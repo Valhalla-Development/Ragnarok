@@ -7,6 +7,7 @@ import {
     ContainerBuilder,
     MessageFlags,
     type PermissionsBitField,
+    SeparatorSpacingSize,
     StringSelectMenuBuilder,
     type StringSelectMenuInteraction,
     TextDisplayBuilder,
@@ -23,14 +24,6 @@ import {
 import { config, isValhallaEnabled } from '../../config/Config.js';
 
 type Command = DApplicationCommand & ICategory;
-
-const categories: Record<string, { emoji: string; hint: string }> = {
-    Economy: { emoji: '💰', hint: 'Claim rewards, manage your bank and play games.' },
-    Fun: { emoji: '🎲', hint: 'Explore games, birthdays and XP rankings.' },
-    Miscellaneous: { emoji: '🧭', hint: 'Ask a question or look up server and member details.' },
-    Moderation: { emoji: '🛡️', hint: 'Manage channels, roles and server settings.' },
-    Hidden: { emoji: '🔐', hint: 'Owner tools for testing and announcements.' },
-};
 
 function visibleCommands(userId: string, permissions: Readonly<PermissionsBitField> | null) {
     return MetadataStorage.instance.applicationCommandSlashes
@@ -126,11 +119,17 @@ function helpPanel(
     category?: string
 ) {
     const commands: Command[] = visibleCommands(interaction.user.id, interaction.memberPermissions);
-    const groups = Object.keys(categories).filter((name) =>
-        commands.some((cmd) => cmd.category === name)
-    );
+    // Discover categories after DiscordX has built its registry. Owner tools stay in private search.
+    const categories = new Set<string>();
+    for (const cmd of commands) {
+        if (cmd.category && cmd.category !== 'Hidden' && cmd.name !== 'help') {
+            categories.add(cmd.category);
+        }
+    }
+    const groups = [...categories];
     const term = normalize(search);
-    const selected = groups.find((name) => name.toLowerCase() === category);
+    const selected =
+        groups.length === 1 ? groups[0] : groups.find((name) => name.toLowerCase() === category);
     const exact = term && commands.find((cmd) => cmd.name === term);
     const ids = new Map<string, string>();
     for (const manager of [client.application?.commands, interaction.guild?.commands]) {
@@ -142,12 +141,22 @@ function helpPanel(
     }
     const mention = (name: string) =>
         ids.has(name) ? `</${name}:${ids.get(name)}>` : `\`/${name}\``;
-    let heading = 'Command guide';
+    const username = client.user?.username ?? 'Ragnarok';
+    const panel = new ContainerBuilder()
+        .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+                `# 🚀 **${username} Command Center**\n> 👋 **Welcome to ${username}'s command hub!**`
+            )
+        )
+        .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Large));
+
+    const entry = (cmd: Command) =>
+        `> 🔹 **${mention(cmd.name)}**\n> \u200b \u200b \u200b *${cmd.description.trim()}*`;
     let lines: string[];
     if (exact) {
-        heading = `/${exact.name}`;
         lines = [
-            `${mention(exact.name)} · ${exact.description}`,
+            entry(exact),
+            '',
             ...[...exact.options]
                 .reverse()
                 .map(
@@ -158,40 +167,38 @@ function helpPanel(
         ];
     } else if (term || selected) {
         const results = commands.filter((cmd) =>
-            selected ? cmd.category === selected : matches(cmd, term)
+            term ? matches(cmd, term) : cmd.category === selected && cmd.name !== 'help'
         );
-        heading = selected ?? 'Search results';
-        lines = results.slice(0, 20).map((cmd) => `${mention(cmd.name)} · ${cmd.description}`);
-        if (results.length > lines.length) {
+        const heading = term ? '🔎 **Search Results**' : `🔧 **${selected} Commands**`;
+        const shown = term ? results.slice(0, 20) : results;
+        lines = [`## ${heading}`, '', ...shown.map(entry)];
+        if (results.length > shown.length) {
             lines.push('Showing the first 20 results. Try a more specific search.');
-        } else if (!lines.length) {
+        } else if (!results.length) {
             lines.push('No matching commands here. Choose a category or try another keyword.');
         }
     } else {
         lines = [
-            'Choose a category or use `/help search` to find a command by name or keyword.',
+            '## 📂 **Command Categories**',
             '',
-            ...groups.map(
-                (name) => `${categories[name]!.emoji} **${name}** · ${categories[name]!.hint}`
-            ),
+            '> **Choose a category below to explore available commands**',
+            '> Each category contains specialized commands for different features',
         ];
     }
 
-    const panel = new ContainerBuilder()
-        .setAccentColor(0x58_65_f2)
-        .addTextDisplayComponents(
-            new TextDisplayBuilder().setContent(`## ${heading}\n${lines.join('\n')}`)
-        );
-    if (groups.length) {
+    panel.addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join('\n')));
+    if (groups.length > 1 || (term && groups.length === 1)) {
+        if (selected || term) {
+            panel.addSeparatorComponents((separator) =>
+                separator.setSpacing(SeparatorSpacingSize.Small)
+            );
+        }
         const menu = new StringSelectMenuBuilder()
             .setCustomId('helpSelect')
-            .setPlaceholder('Browse command categories')
+            .setPlaceholder('🎯 Choose a command category...')
             .addOptions(
-                { label: 'Command guide', value: 'home', emoji: '🏠' },
                 ...groups.map((name) => ({
-                    default: name === selected,
-                    emoji: categories[name]!.emoji,
-                    label: name,
+                    label: `🔧 ${name}`,
                     value: `help-${name.toLowerCase()}`,
                 }))
             );
@@ -219,7 +226,9 @@ export class Help {
     ) {
         await interaction.reply({
             ...helpPanel(interaction, client, search),
-            flags: [MessageFlags.Ephemeral, MessageFlags.IsComponentsV2],
+            flags: search
+                ? [MessageFlags.Ephemeral, MessageFlags.IsComponentsV2]
+                : MessageFlags.IsComponentsV2,
         });
     }
 
@@ -228,9 +237,19 @@ export class Help {
         const { message } = interaction;
         const owner = message.interactionMetadata?.user.id ?? message.interaction?.user.id;
         if (interaction.user.id !== owner) {
+            const denied = new TextDisplayBuilder().setContent(
+                [
+                    '## ⛔ **Access Denied**',
+                    '',
+                    `> **${client.user?.username ?? 'Ragnarok'} - Help**`,
+                    '> 🚫 **Error:** Only the command executor can interact with this menu!',
+                    '',
+                    '*Run the command yourself to access the help menu*',
+                ].join('\n')
+            );
             await interaction.reply({
-                content: 'Open your own guide with `/help`.',
-                flags: MessageFlags.Ephemeral,
+                components: [new ContainerBuilder().addTextDisplayComponents(denied)],
+                flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral],
             });
             return;
         }

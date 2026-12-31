@@ -14,9 +14,30 @@ import { Discord, Slash } from 'discordx';
 import { isValhallaEnabled } from '../../config/Config.js';
 import WOTDModel from '../../mongo/WOTD.js';
 import { log } from '../../utils/Console.js';
-import { dailyWord, definitionDisplay } from '../../utils/games/Dictionary.js';
+import { addWordDetails, dailyWord, type WordEntry } from '../../utils/games/Dictionary.js';
 import { gameError, ValhallaError } from '../../utils/games/Valhalla.js';
-import { capitalise, RagnarokComponent } from '../../utils/Util.js';
+import { RagnarokComponent } from '../../utils/Util.js';
+
+const wordOfTheDay = 'https://www.merriam-webster.com/word-of-the-day';
+
+function dailyCard(entry: WordEntry, source: string, url: string, example?: string) {
+    const card = addWordDetails(new ContainerBuilder(), '# ✨ Word of the Day', entry, example)
+        .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Small))
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${source}`))
+        .addActionRowComponents((row) =>
+            row.addComponents(
+                new ButtonBuilder()
+                    .setLabel('Explore Word of the Day')
+                    .setStyle(ButtonStyle.Link)
+                    .setURL(url)
+            )
+        );
+    return {
+        allowedMentions: { parse: [] },
+        components: [card],
+        flags: MessageFlags.IsComponentsV2 as const,
+    };
+}
 
 @Discord()
 @Category('Fun')
@@ -43,18 +64,14 @@ export class WOTD {
             }
             if (daily) {
                 const reset = Math.floor(Date.parse(daily.resetAt) / 1000);
-                const container = new ContainerBuilder().addTextDisplayComponents(
-                    new TextDisplayBuilder().setContent(
-                        `# ✨ Word of the Day\nValhalla · ${daily.date} UTC`
-                    ),
-                    definitionDisplay(daily.entry),
-                    new TextDisplayBuilder().setContent(`Next word <t:${reset}:R> at midnight UTC.`)
+                // Merriam-Webster's own daily selection may be a different word.
+                await interaction.editReply(
+                    dailyCard(
+                        daily.entry,
+                        `Valhalla · ${daily.date} UTC · Next word <t:${reset}:R> at midnight UTC.`,
+                        `https://www.merriam-webster.com/dictionary/${encodeURIComponent(daily.entry.word)}`
+                    )
                 );
-                await interaction.editReply({
-                    allowedMentions: { parse: [] },
-                    components: [container],
-                    flags: MessageFlags.IsComponentsV2,
-                });
                 return;
             }
         }
@@ -64,14 +81,11 @@ export class WOTD {
             let cached = await WOTDModel.findOne({ Date: dateKey });
             log.info(`[WOTD] Cache ${cached ? 'hit' : 'miss'} for ${dateKey}`);
             if (!(cached?.Word && cached.Definition)) {
-                const { data } = await axios.get<string>(
-                    'https://www.merriam-webster.com/word-of-the-day',
-                    {
-                        maxContentLength: 2_000_000,
-                        responseType: 'text',
-                        timeout: 8000,
-                    }
-                );
+                const { data } = await axios.get<string>(wordOfTheDay, {
+                    maxContentLength: 2_000_000,
+                    responseType: 'text',
+                    timeout: 8000,
+                });
                 const $ = load(data);
                 const word = $('.word-and-pronunciation .word-header-txt').first().text().trim();
                 const paragraphs = $('.wod-definition-container').first().find('p');
@@ -104,55 +118,19 @@ export class WOTD {
                 throw new Error('Unable to load Word of the Day.');
             }
 
-            const headerText = new TextDisplayBuilder().setContent(
-                [
-                    '# ✨ Word of the Day',
+            await interaction.editReply(
+                dailyCard(
+                    {
+                        word: cached.Word,
+                        pronunciation: cached.Syllables ?? '',
+                        partOfSpeech: cached.Type ?? '',
+                        definition: [cached.Definition],
+                    },
                     'Merriam-Webster',
-                    `> **${capitalise(cached.Word)}**`,
-                    cached.Syllables ? `> *[ ${cached.Syllables} ]*` : '',
-                    cached.Type ? `> *${cached.Type}*` : '',
-                ].join('\n')
+                    wordOfTheDay,
+                    cached.Example
+                )
             );
-
-            const container = new ContainerBuilder().addTextDisplayComponents(headerText);
-
-            if (cached.Definition) {
-                const definitionDisplay = new TextDisplayBuilder().setContent(
-                    ['## 📘 Definition', '', `>>> *${cached.Definition}*`].join('\n')
-                );
-                container
-                    .addSeparatorComponents((separator) =>
-                        separator.setSpacing(SeparatorSpacingSize.Large)
-                    )
-                    .addTextDisplayComponents(definitionDisplay);
-            }
-
-            if (cached.Example) {
-                const exampleDisplay = new TextDisplayBuilder().setContent(
-                    ['## 📝 Example', '', `>>> ${cached.Example}`].join('\n')
-                );
-                container
-                    .addSeparatorComponents((separator) =>
-                        separator.setSpacing(SeparatorSpacingSize.Large)
-                    )
-                    .addTextDisplayComponents(exampleDisplay);
-            }
-
-            container.addSeparatorComponents((separator) =>
-                separator.setSpacing(SeparatorSpacingSize.Small)
-            );
-
-            const sourceButton = new ButtonBuilder()
-                .setLabel('Explore Word of the Day')
-                .setStyle(ButtonStyle.Link)
-                .setURL('https://www.merriam-webster.com/word-of-the-day');
-            container.addActionRowComponents((row) => row.addComponents(sourceButton));
-
-            await interaction.editReply({
-                allowedMentions: { parse: [] },
-                components: [container],
-                flags: MessageFlags.IsComponentsV2,
-            });
         } catch {
             log.warn('[WOTD] Could not load the daily word');
             await RagnarokComponent(

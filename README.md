@@ -59,7 +59,7 @@ Ragnarok is a multi-purpose Discord bot built with [discordx](https://discord-x.
 
 ## Using Ragnarok
 
-- **Discover commands.** Open `/help` or type `/help search:purge` to see required and optional arguments. The private guide filters commands by your permissions.
+- **Discover commands.** Open `/help` to share the Command Center in the channel. Only you can switch categories on your menu. Use `/help search:purge` for a private guide with required and optional arguments. Both views filter commands by your permissions.
 - **Ask privately.** Use `/ask query:How do tides work? private:true` for a reply only you can see. Ragnarok skips reading and saving conversation history for that request. OpenRouter still processes it and normal quota rules apply. Changing your persona or resetting history in `/queries` clears your saved conversations across servers.
 - **Find your rank.** Use `/leader mine:true` for server XP. For wealth, open `/economy`, choose **Leaderboard**, then **Find Me**. **Refresh** updates rewards and crop timers. Open a new panel after 15 minutes of inactivity.
 - **Manage your birthday.** Use `/birthday-set date:12/31` with just the month and day. Servers with birthdays enabled can display and announce it. Older entries still work and keep their original date until you replace or delete it. Use `/birthday-delete` to remove it everywhere. When `/birthdays` shows a partial list, use `/birthday` to check a specific member.
@@ -72,7 +72,7 @@ Open a server text channel where you and Ragnarok can send messages. Use `/help 
 | --- | --- |
 | `/wordsearch theme:nature count:5` | Work together for five minutes. Tap **Answer** and enter a word or its end cells, such as `A2-D5`. Words run in eight directions. Either order counts. The first person to find each word earns a point. |
 | `/wordquiz theme:science rounds:3` | Choose one of four buttons within 25 seconds. Each player gets one guess per clue. The first correct guess earns a point. Ties share the win. |
-| `/scramble theme:travel difficulty:medium seed:campfire` | Race to solve a word in three minutes. **Shuffle** shows a different arrangement privately. **Answer** opens a private form. |
+| `/scramble theme:travel difficulty:medium seed:campfire` | Race to solve a word in three minutes. **Shuffle** shows a different arrangement privately. **Answer** opens a private form. A win or timeout reveals the word. Replaying replaces the result with the puzzle. |
 | `/daily` | Play the same five alternating scrambles and quiz questions as everyone in your server, privately. Each clue allows one guess. Pass for zero points, or pause and run the command again to resume. |
 | `/daily standings:true` | Check the top ten completed scores in this server. Earlier finishes break ties. Everyone gets a new challenge at midnight UTC. |
 | `/hangman length:5` | Use the game thread to guess one letter or the whole word. You have 30 seconds per turn. Type `!stop` to end early. |

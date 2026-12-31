@@ -8,6 +8,7 @@ import {
     ContainerBuilder,
     escapeMarkdown,
     MessageFlags,
+    SeparatorSpacingSize,
     TextDisplayBuilder,
 } from 'discord.js';
 import { ButtonComponent, Discord, Slash } from 'discordx';
@@ -26,10 +27,11 @@ const subreddits = [
     'funny',
 ];
 
+const batch = z.object({ memes: z.array(z.unknown()).max(50) });
 const imagePost = z.object({
-    id: z.string().regex(/^[a-z0-9]+$/i),
-    over_18: z.literal(false),
-    spoiler: z.literal(false).optional(),
+    postLink: z.string().regex(/^https:\/\/redd\.it\/[a-z0-9]+$/i),
+    nsfw: z.literal(false),
+    spoiler: z.literal(false),
     title: z.string().trim().min(1),
     ups: z.number(),
     url: z
@@ -38,8 +40,6 @@ const imagePost = z.object({
             /^https:\/\/(?:i\.redd\.it|i\.imgur\.com)\/[a-z0-9_-]+\.(?:jpg|jpeg|png|gif|webp)$/i
         ),
 });
-
-const listingEntry = z.object({ data: imagePost });
 
 type ImagePost = z.infer<typeof imagePost>;
 
@@ -50,29 +50,44 @@ export class Meme {
     private loading?: Promise<void>;
     private expiresAt = 0;
 
-    /** Share one bounded listing across simultaneous requests. Never download post URLs. */
+    /** Share a bounded Meme API batch across requests. Never fetch URLs supplied by a post. */
     private async loadPosts() {
         const subreddit = subreddits[Math.floor(Math.random() * subreddits.length)];
-        try {
-            const { data } = await axios.get<unknown>(`https://api.reddit.com/r/${subreddit}/hot`, {
-                headers: { 'User-Agent': `Ragnarok/${version} (Discord bot)` },
-                maxContentLength: 2_000_000,
-                params: { limit: 50, raw_json: 1 },
-                timeout: 8000,
-            });
-            const listing = z
-                .object({ data: z.object({ children: z.array(z.unknown()) }) })
-                .parse(data);
-            for (const child of listing.data.children) {
-                const result = listingEntry.safeParse(child);
-                if (result.success) {
-                    this.posts.push(result.data.data);
+        const signal = AbortSignal.timeout(8000);
+        // Some communities have only videos or galleries. Try one general batch if needed.
+        for (const source of [`${subreddit}/10`, '10']) {
+            try {
+                const { data } = await axios.get<unknown>(`https://meme-api.com/gimme/${source}`, {
+                    headers: { 'User-Agent': `Ragnarok/${version} (Discord bot)` },
+                    maxContentLength: 2_000_000,
+                    maxRedirects: 0,
+                    signal,
+                    timeout: 8000,
+                });
+                for (const item of batch.parse(data).memes) {
+                    const result = imagePost.safeParse(item);
+                    if (
+                        result.success &&
+                        !this.posts.some((post) => post.url === result.data.url)
+                    ) {
+                        this.posts.push(result.data);
+                    }
+                }
+                if (this.posts.length) {
+                    this.expiresAt = Date.now() + 120_000;
+                    return;
+                }
+            } catch (error) {
+                const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+                if (status !== 404) {
+                    log.warn(
+                        `Meme API request failed (${status ?? 'network or invalid response'}).`
+                    );
+                    return;
                 }
             }
-            this.expiresAt = Date.now() + 120_000;
-        } catch {
-            log.warn('Could not load a Reddit image listing.');
         }
+        log.warn('Meme API returned no suitable images.');
     }
 
     private async show(interaction: CommandInteraction | ButtonInteraction) {
@@ -96,22 +111,33 @@ export class Meme {
             return;
         }
 
-        const title = escapeMarkdown(post.title.slice(0, 256)).replaceAll(']', '\\]');
+        const title = escapeMarkdown(post.title.replace(/\s+/g, ' ').slice(0, 256)).replaceAll(
+            ']',
+            '\\]'
+        );
         const container = new ContainerBuilder()
             .addTextDisplayComponents(
                 new TextDisplayBuilder().setContent(
-                    `# 😂 Random Meme\n**[${title}](https://redd.it/${post.id})**\n👍 ${post.ups.toLocaleString('en')} upvotes`
+                    [
+                        '# 😂 Random Meme',
+                        `> **[${title}](${post.postLink})**`,
+                        `> 👍 **Upvotes:** \`${post.ups.toLocaleString('en')}\``,
+                    ].join('\n')
                 )
             )
-            .addMediaGalleryComponents((gallery) =>
-                gallery.addItems((item) => item.setURL(post.url))
-            )
+            .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Small))
             .addActionRowComponents((row) =>
                 row.addComponents(
                     new ButtonBuilder()
                         .setLabel('Next Meme')
                         .setStyle(ButtonStyle.Primary)
                         .setCustomId(`nextMeme_${interaction.user.id}`)
+                )
+            )
+            .addSeparatorComponents((separator) => separator.setSpacing(SeparatorSpacingSize.Small))
+            .addMediaGalleryComponents((gallery) =>
+                gallery.addItems((item) =>
+                    item.setURL(post.url).setDescription(post.title.slice(0, 256))
                 )
             );
         await interaction.editReply({

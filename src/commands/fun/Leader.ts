@@ -1,9 +1,15 @@
 import { Category } from '@discordx/utilities';
-import { ApplicationCommandOptionType, type CommandInteraction } from 'discord.js';
+import {
+    ApplicationCommandOptionType,
+    type CommandInteraction,
+    ContainerBuilder,
+    SeparatorSpacingSize,
+    TextDisplayBuilder,
+} from 'discord.js';
 import { Discord, Slash, SlashOption } from 'discordx';
 import Level from '../../mongo/Level.js';
 import LevelConfig from '../../mongo/LevelConfig.js';
-import { paginationComponentsV2, RagnarokComponent, RagnarokContainer } from '../../utils/Util.js';
+import { paginationComponentsV2, RagnarokComponent } from '../../utils/Util.js';
 
 const pageSize = 10;
 const medals = ['🥇', '🥈', '🥉'];
@@ -75,16 +81,28 @@ export class Leader {
                     const rank = start + index;
                     const name = row.UserId ? `<@${row.UserId}>` : 'Unknown player';
                     const marker = row.UserId === userId ? ' **(you)**' : '';
-                    return `${medals[rank] ?? '🔹'} **#${rank + 1}** ${name}${marker} · Level ${row.Level ?? 0} · ${(row.Xp ?? 0).toLocaleString('en')} XP`;
+                    return `${medals[rank] ?? '🔹'} **#${rank + 1}** ${name}${marker}\n\u3000\u3000📊 Level \`${row.Level ?? 0}\` • ⚡ XP \`${(row.Xp ?? 0).toLocaleString('en')}\``;
                 });
-                return RagnarokContainer(
-                    '🏆 XP rankings',
+                const header = new TextDisplayBuilder().setContent(
                     [
-                        `Page ${page + 1} of ${totalPages} · ${count.toLocaleString('en')} ranked`,
+                        '# 🏆 Leaderboard',
                         '',
-                        lines.join('\n') || 'This page is now empty.',
+                        totalPages > 1 ? `> Page: ${page + 1}/${totalPages}` : '',
                     ].join('\n')
                 );
+                return new ContainerBuilder()
+                    .addTextDisplayComponents(header)
+                    .addSeparatorComponents((separator) =>
+                        separator.setSpacing(SeparatorSpacingSize.Small)
+                    )
+                    .addTextDisplayComponents(
+                        new TextDisplayBuilder().setContent(
+                            lines.join('\n\n') || 'This page is now empty.'
+                        ),
+                        new TextDisplayBuilder().setContent(
+                            `-# ${count.toLocaleString('en')} ranked`
+                        )
+                    );
             },
             totalPages,
             { initialPage }

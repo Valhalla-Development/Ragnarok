@@ -26,7 +26,10 @@ export interface GameSession<T> {
     id: string;
     message?: Message;
 }
-type Render<T> = (session: GameSession<T>, reason?: End) => ContainerBuilder;
+type Render<T> = (
+    session: GameSession<T>,
+    reason?: End
+) => ContainerBuilder | Promise<ContainerBuilder>;
 interface Match<T> {
     edits: Promise<void>;
     onEnd?: (session: GameSession<T>) => void;
@@ -81,6 +84,12 @@ export class GameSessions<T> {
     private readonly recent = new Map<string, Replay<T>>();
     private readonly cooldown = new Set<string>();
 
+    private readonly replaceResultOnReplay: boolean;
+
+    constructor(options: { replaceResultOnReplay?: boolean } = {}) {
+        this.replaceResultOnReplay = options.replaceResultOnReplay ?? false;
+    }
+
     async launch(
         interaction: Launcher,
         load: () => Promise<T>,
@@ -118,7 +127,12 @@ export class GameSessions<T> {
         setTimeout(() => this.cooldown.delete(hostId), 5000).unref();
         const id = randomBytes(8).toString('hex');
         try {
-            await interaction.deferReply();
+            // A replay of a revealed puzzle must overwrite its solution in the same message.
+            if (interaction.isButton() && this.replaceResultOnReplay) {
+                await interaction.deferUpdate();
+            } else {
+                await interaction.deferReply();
+            }
             let data: T;
             try {
                 data = await load();
@@ -137,7 +151,7 @@ export class GameSessions<T> {
                 data,
                 expiresAt: Date.now() + duration,
             };
-            session.message = await interaction.editReply(board(render(session)));
+            session.message = await interaction.editReply(board(await render(session)));
             const timer = setTimeout(
                 () => this.finish(session, 'timeout'),
                 Math.max(0, session.expiresAt - Date.now())
@@ -211,7 +225,7 @@ export class GameSessions<T> {
                 if (!this.active(session)) {
                     return;
                 }
-                await session.message?.edit(board(match.render(session)));
+                await session.message?.edit(board(await match.render(session)));
             })
             .catch(() => {
                 this.remove(match);
@@ -239,7 +253,7 @@ export class GameSessions<T> {
         this.remove(match);
         await match.edits;
         try {
-            await session.message.edit(board(match.render(session, reason)));
+            await session.message.edit(board(await match.render(session, reason)));
             const duration = 600_000;
             if (this.recent.size >= 500) {
                 const oldest = this.recent.keys().next().value;

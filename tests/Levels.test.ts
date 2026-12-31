@@ -1,6 +1,6 @@
 import './Environment.js';
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
-import { ChannelType } from 'discord.js';
+import { ChannelType, ComponentType, SeparatorSpacingSize } from 'discord.js';
 import { Leader } from '../src/commands/fun/Leader.js';
 import { LevelCommand } from '../src/commands/fun/Level.js';
 import { LevelContext } from '../src/context/Level.js';
@@ -82,14 +82,14 @@ test('slash and context cards render matching PNGs with rank and XP descriptions
 test('mine opens the right XP page, navigation cannot ping or be hijacked and expires disabled', async () => {
     spyOn(LevelConfig, 'exists').mockResolvedValue(null);
     spyOn(Level, 'countDocuments').mockResolvedValueOnce(28).mockResolvedValueOnce(11);
-    spyOn(Level, 'findOne').mockReturnValue({ lean: async () => ({ Xp: 20 }) });
+    spyOn(Level, 'findOne').mockReturnValue({ lean: async () => ({ Xp: 1234 }) });
     const query = {
         sort: mock(() => query),
         skip: mock(() => query),
         limit: mock(() => query),
         lean: async () => [
-            { UserId: '111', Xp: 20 },
-            { UserId: '123', Xp: 20 },
+            { UserId: '111', Level: 5, Xp: 1234 },
+            { UserId: '123', Level: 5, Xp: 1234 },
         ],
     };
     const find = spyOn(Level, 'find').mockReturnValue(query);
@@ -120,7 +120,17 @@ test('mine opens the right XP page, navigation cannot ping or be hijacked and ex
     await new Leader().leader(true, command);
     expect(query.skip).toHaveBeenCalledWith(10);
     expect(query.limit).toHaveBeenCalledWith(10);
-    expect(JSON.stringify(edit.mock.calls[0])).toContain('**#12** <@123> **(you)**');
+    const [header, divider, rows, count] = message.components[0].toJSON().components;
+    expect(header.content).toBe('# 🏆 Leaderboard\n\n> Page: 2/3');
+    expect(divider).toMatchObject({
+        type: ComponentType.Separator,
+        spacing: SeparatorSpacingSize.Small,
+    });
+    expect(rows.content).toBe(
+        '🔹 **#11** <@111>\n\u3000\u3000📊 Level `5` • ⚡ XP `1,234`\n\n' +
+            '🔹 **#12** <@123> **(you)**\n\u3000\u3000📊 Level `5` • ⚡ XP `1,234`'
+    );
+    expect(count.content).toBe('-# 28 ranked');
     expect(edit.mock.calls[0][0].allowedMentions).toEqual({ parse: [] });
     const buttons = () => message.components[0].toJSON().components.at(-1).components;
     const click = {
@@ -136,8 +146,13 @@ test('mine opens the right XP page, navigation cannot ping or be hijacked and ex
     await callbacks.get('collect')(click);
     expect(query.skip).toHaveBeenCalledWith(20);
     expect(buttons()[0].disabled).toBe(false);
+    await callbacks.get('collect')({ ...click, customId: buttons()[1].custom_id });
+    const first = message.components[0].toJSON().components;
+    expect(first[0].content).toBe('# 🏆 Leaderboard\n\n> Page: 1/3');
+    expect(first[2].content).toStartWith('🥇 **#1** <@111>\n');
+    expect(first[2].content).toContain('\n\n🥈 **#2** <@123> **(you)**\n');
     await callbacks.get('end')();
     expect(message.edit).toHaveBeenCalledTimes(1);
     expect(buttons().every((button) => button.disabled)).toBe(true);
-    expect(find).toHaveBeenCalledTimes(2);
+    expect(find).toHaveBeenCalledTimes(3);
 });

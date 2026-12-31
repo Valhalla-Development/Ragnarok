@@ -1,4 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
+import { ComponentType, SeparatorSpacingSize } from 'discord.js';
 import Balance from '../src/mongo/Balance.js';
 
 // Load the command with test configuration. No Discord client or Mongo connection is started.
@@ -255,19 +256,22 @@ test('refresh shows new harvest times, the correct cooler count and a stable tie
 test('Find Me loads only the matching ten-player page in deterministic rank order', async () => {
     const command = new EconomyCommand();
     await openPanel(command, 'a');
-    spyOn(Balance, 'countDocuments').mockResolvedValueOnce(23).mockResolvedValueOnce(11);
-    spyOn(Balance, 'findOne').mockReturnValue({ lean: async () => ({ Total: 500 }) });
+    spyOn(Balance, 'countDocuments')
+        .mockResolvedValueOnce(23)
+        .mockResolvedValueOnce(11)
+        .mockResolvedValueOnce(2);
+    spyOn(Balance, 'findOne').mockReturnValue({ lean: async () => ({ Total: 1500 }) });
     const query = {
         sort: mock(() => query),
         skip: mock(() => query),
         limit: mock(() => query),
         lean: async () => [
-            { UserId: '101', Total: 500 },
-            { UserId: user.id, Total: 500 },
+            { UserId: '101', Total: 1500 },
+            { UserId: user.id, Total: 1500 },
         ],
     };
     const find = spyOn(Balance, 'find').mockReturnValue(query);
-    const edit = mock(async () => {});
+    const edit = mock(async () => undefined);
     const collector = { on: () => collector, once: () => collector };
     const click = {
         ...interaction('a', 'economy_baltop_mine_123'),
@@ -280,9 +284,27 @@ test('Find Me loads only the matching ten-player page in deterministic rank orde
     expect(query.sort).toHaveBeenCalledWith({ Total: -1, UserId: 1 });
     expect(query.skip).toHaveBeenCalledWith(10);
     expect(query.limit).toHaveBeenCalledWith(10);
-    const page = JSON.stringify(edit.mock.calls[0]);
-    expect(page).toContain('Page 2 of 3');
-    expect(page).toContain('**#12** <@123> **(you)**');
+    const [header, divider, rows, count, bottom, controls] =
+        edit.mock.calls[0][0].components[0].toJSON().components;
+    expect(header.content).toBe('# 💎 Hall of Fame\n\n> Page: 2/3');
+    expect(divider).toMatchObject({
+        type: ComponentType.Separator,
+        spacing: SeparatorSpacingSize.Small,
+    });
+    expect(bottom).toEqual(divider);
+    expect(rows.content).toBe(
+        '🔹 **#11** <@101>\n\u3000\u3000💰 `1,500`\n\n' +
+            '🔹 **#12** <@123> **(you)**\n\u3000\u3000💰 `1,500`'
+    );
+    expect(count.content).toBe('-# 23 ranked');
+    expect(controls.components[1]).toMatchObject({ label: 'Find Me', disabled: true });
+
+    await command.buttonInteraction({ ...click, customId: 'economy_baltop_123' });
+    const single = edit.mock.calls[1][0].components[0].toJSON().components;
+    expect(single[0].content.trim()).toBe('# 💎 Hall of Fame');
+    expect(single[2].content).toStartWith('🥇 **#1** <@101>\n');
+    expect(single[2].content).toContain('\n\n🥈 **#2** <@123> **(you)**\n');
+    expect(single.at(-1).components).toHaveLength(1);
 });
 
 test('activity results return to a usable inventory without overwriting later navigation', async () => {

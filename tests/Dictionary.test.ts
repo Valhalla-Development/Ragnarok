@@ -1,7 +1,7 @@
 import './Environment.js';
 import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import axios from 'axios';
-import { MessageFlags } from 'discord.js';
+import { ButtonStyle, MessageFlags, SeparatorSpacingSize } from 'discord.js';
 import { Dictionary } from '../src/commands/fun/Dictionary.js';
 import { WOTD } from '../src/commands/fun/WOTD.js';
 import { config } from '../src/config/Config.js';
@@ -167,16 +167,59 @@ test('daily entry shows the API reset time and bypasses the legacy cache', async
     expect(reply).toContain('UTC');
     expect(reply).toContain(`<t:${midnight / 1000}:R>`);
     expect(reply).toContain(entry.definition[0]);
+    const [header, divider, definition, bottom, source, links] =
+        interaction.editReply.mock.calls[0][0].components[0].toJSON().components;
+    expect(header.content).toBe(
+        '# ✨ Word of the Day\n> **Part**\n> *[ part-time ]*\n> *adjective*'
+    );
+    expect(divider.spacing).toBe(SeparatorSpacingSize.Large);
+    expect(definition.content).toBe(`## 📘 Definition\n\n>>> *${entry.definition.join('\n')}*`);
+    expect(bottom.spacing).toBe(SeparatorSpacingSize.Small);
+    expect(source.content).toContain(`Valhalla · ${date} UTC`);
+    expect(links.components[0]).toMatchObject({
+        label: 'Explore Word of the Day',
+        style: ButtonStyle.Link,
+        url: 'https://www.merriam-webster.com/dictionary/part',
+    });
 });
 
-test('older services fall back to the clearly labeled Merriam-Webster word', async () => {
+test('older services retain the original example and Merriam-Webster daily link', async () => {
     spyOn(axios, 'get').mockRejectedValue({ response: { status: 404, headers: {} } });
-    spyOn(WOTDModel, 'findOne').mockResolvedValue({ Word: 'ice', Definition: 'Frozen water.' });
+    spyOn(WOTDModel, 'findOne').mockResolvedValue({
+        Word: 'ice',
+        Definition: 'Frozen water.',
+        Example: 'We skated on the ice.',
+    });
     const interaction = command();
     await new WOTD().wotd(interaction);
     const reply = JSON.stringify(interaction.editReply.mock.calls);
     expect(reply).toContain('Merriam-Webster');
     expect(reply).toContain('Frozen water.');
+    const parts = interaction.editReply.mock.calls[0][0].components[0].toJSON().components;
+    expect(parts[0].content).toBe('# ✨ Word of the Day\n> **Ice**');
+    expect(parts[3].spacing).toBe(SeparatorSpacingSize.Large);
+    expect(parts[4].content).toBe('## 📝 Example\n\n>>> We skated on the ice.');
+    expect(parts.at(-1).components[0].url).toBe('https://www.merriam-webster.com/word-of-the-day');
+});
+
+test('long or formatted daily definitions stay inside Discord limits', async () => {
+    const date = new Date().toISOString().slice(0, 10);
+    spyOn(axios, 'get').mockResolvedValue(
+        response({
+            date,
+            entry: { ...entry, definition: ['**untrusted**'.repeat(500)] },
+            resetAt: new Date(Date.parse(date) + 86_400_000).toISOString(),
+        })
+    );
+    const interaction = command();
+    await new WOTD().wotd(interaction);
+    const reply = interaction.editReply.mock.calls[0][0];
+    const components = reply.components[0].toJSON().components;
+    const text = components.map((part) => part.content).join('');
+    expect(reply.allowedMentions).toEqual({ parse: [] });
+    expect(text.length).toBeLessThanOrEqual(4000);
+    expect(text).not.toContain('**untrusted**');
+    expect(text).toContain('…');
 });
 
 test('a disabled dictionary avoids requests and exact lookup misses suggest alternatives', async () => {
